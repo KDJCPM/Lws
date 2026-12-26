@@ -2,8 +2,9 @@
 
 本页记录 Lws **v0.2.0（纯 C + 完整动态依赖链）** 的构建与测试证据。所有编译都在
 GitHub Actions 中完成，没有在本机编译。构建 job 是干净的 `debian:trixie` 容器，
-安装 Android NDK r27c（27.2.12479018）和 `wayland-scanner`，不再安装 JDK 平台的
-Java/Android SDK build-tools，也不使用 musl 或静态链接。
+安装 openjdk（仅用于运行 `sdkmanager` 获取 NDK）、Android NDK r27c
+（27.2.12479018）和 `wayland-scanner`；不再需要 Android SDK platform/build-tools
+或 Java/dex 助手，也不使用 musl 或静态链接。
 
 ## 构建产物
 

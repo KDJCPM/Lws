@@ -265,7 +265,8 @@ exit                            -> 退出合成器
 **不要在本机编译。** 所有构建由 GitHub Actions 完成：
 
 - `.github/workflows/ci.yml` 在干净的 `debian:trixie` 容器里运行
-  `scripts/setup-debian.sh`，安装 Android NDK r27c 和 `wayland-scanner`；
+  `scripts/setup-debian.sh`，安装 Android NDK r27c、`wayland-scanner`，以及
+  `sdkmanager` 所需的 JDK（只用于下载 NDK，不参与 Lws 构建）；
 - `make android dist` 依次构建共享库 `libffi.so`、`libwayland-server.so`、
   `liblws.so` 和 `bin/lws`，打包成
   `dist/lws-v0.2.0-android10-arm64.tar.gz`；
