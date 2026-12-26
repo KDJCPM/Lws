@@ -29,7 +29,7 @@ Wayland 画面。除 Android 系统库外的依赖全部编译成动态库，随
   C++、JNI、dex、APK 或 `app_process` 助手。
 - **Android 10 ARM64 单包**：Android 10（API 29）ARM64 的 `bin/lws` +
   `lib/`；由 NDK 交叉编译，动态链接 bionic。除 Android 系统库外，所有依赖
-  （`liblws.so`、`libwayland-server.so`、`libffi.so.8`）都在包里，并通过
+  （`liblws.so`、`libwayland-server.so`、`libffi.so`）都在包里，并通过
   `$ORIGIN/../lib` 解析。
 - **直接 SurfaceFlinger 图层**：以 root 运行，用 `dlopen("libgui.so")` 解析
   Android 10 的 `SurfaceComposerClient` 私有 ABI，调用
@@ -76,8 +76,7 @@ lws/
 └── lib/
     ├── liblws.so            # 合成器、xdg-shell、最近任务、渲染、Android 显示（RUNPATH=$ORIGIN）
     ├── libwayland-server.so # Wayland 1.23.1 server 子集（RUNPATH=$ORIGIN）
-    ├── libffi.so.8          # libwayland-server 的 closure 依赖
-    └── libffi.so -> libffi.so.8
+    └── libffi.so            # libwayland-server 的 closure 依赖（Android 构建不版本化）
 ```
 
 依赖链：
@@ -86,10 +85,10 @@ lws/
 bin/lws
  ├─ liblws.so              ($ORIGIN/../lib)
  │   ├─ libwayland-server.so ($ORIGIN)
- │   │   └─ libffi.so.8      ($ORIGIN)
- │   └─ libffi.so.8
+ │   │   └─ libffi.so        ($ORIGIN)
+ │   └─ libffi.so
  ├─ libwayland-server.so
- ├─ libffi.so.8
+ ├─ libffi.so
  └─ Android 系统库：libc.so、libm.so、libdl.so（以及运行时 dlopen 的
     libandroid.so / libgui.so / libutils.so / libbinder_ndk.so）
 ```
@@ -264,7 +263,7 @@ exit                            -> 退出合成器
 
 - `.github/workflows/ci.yml` 在干净的 `debian:trixie` 容器里运行
   `scripts/setup-debian.sh`，安装 Android NDK r27c 和 `wayland-scanner`；
-- `make android dist` 依次构建共享库 `libffi.so.8`、`libwayland-server.so`、
+- `make android dist` 依次构建共享库 `libffi.so`、`libwayland-server.so`、
   `liblws.so` 和 `bin/lws`，打包成
   `dist/lws-v0.2.0-android10-arm64.tar.gz`；
 - 构建 job 校验 `bin/lws` 是 AArch64 动态 ELF、RUNPATH 为 `$ORIGIN/../lib`、
@@ -288,10 +287,10 @@ tar -xzf lws-v0.2.0-android10-arm64.tar.gz
 
 - **libffi**：从 `third_party/libffi` 配置成共享库（Android 用 NDK
   `aarch64-linux-android29-clang`，host 用本机 `cc`），产物复制到
-  `lib/libffi.so.8`。
+  `lib/libffi.so`（Android 的 libtool 配置不版本化共享库）。
 - **libwayland-server**：`third_party/wayland` 的 1.23.1 server 子集，
   `-shared -Wl,-soname,libwayland-server.so -Wl,-rpath,'$ORIGIN'`，链接
-  `libffi.so.8`。
+  `libffi.so`。
 - **liblws**：合成器、`xdg-shell`、输入、最近任务、渲染、Android 显示接口；
   `-Wl,-rpath,'$ORIGIN'`。
 - **bin/lws**：CLI、输入探针、`entry`；链接 `liblws`、`libwayland-server`、
@@ -312,7 +311,7 @@ tar -xzf lws-v0.2.0-android10-arm64.tar.gz
   CLI / 输入探针 (main.c, probe.c)
         │
         ▼
-  liblws.so ── libwayland-server.so ── libffi.so.8
+  liblws.so ── libwayland-server.so ── libffi.so
    ├─ Wayland 协议：wl_surface / wl_shm / xdg-shell / icon / decoration
    ├─ 窗口管理：MRU、全屏、最小化、关闭兜底
    ├─ 最近任务/渲染：CPU 合成、stb_truetype 字体、PNG

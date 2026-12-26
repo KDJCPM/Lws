@@ -1,7 +1,7 @@
 # Lws design and module contracts
 
 Lws is a pure-C Wayland compositor packaged for Android 10 ARM64 as
-`bin/lws` plus `lib/` (`liblws.so`, `libwayland-server.so`, `libffi.so.8`).
+`bin/lws` plus `lib/` (`liblws.so`, `libwayland-server.so`, `libffi.so`).
 The executable has RUNPATH `$ORIGIN/../lib`; every non-Android-system
 dependency is bundled. It does not need Zygone's daemon, module, app, Java,
 dex, JNI, or `app_process`.

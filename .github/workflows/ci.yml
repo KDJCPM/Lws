@@ -70,19 +70,21 @@ jobs:
         test -x "$PKG/bin/lws"
         test -f "$PKG/lib/liblws.so"
         test -f "$PKG/lib/libwayland-server.so"
-        test -f "$PKG/lib/libffi.so.8"
+        test -f "$PKG/lib/libffi.so"
         file "$PKG/bin/lws" | tee /tmp/lws-file.txt
         grep -q 'ELF 64-bit LSB.*ARM aarch64' /tmp/lws-file.txt
         grep -q 'dynamically linked' /tmp/lws-file.txt
         echo "=== bin/lws dynamic section ==="
         readelf -d "$PKG/bin/lws" | tee /tmp/lws-bin-dyn.txt
         grep -q 'RUNPATH.*\$ORIGIN/../lib' /tmp/lws-bin-dyn.txt
-        for n in liblws.so libwayland-server.so libffi.so.8; do
+        for n in liblws.so libwayland-server.so libffi.so; do
           grep -q "NEEDED.*\[$n\]" /tmp/lws-bin-dyn.txt
         done
         echo "=== liblws/libwayland RUNPATH ==="
         readelf -d "$PKG/lib/liblws.so" | grep -E 'NEEDED|SONAME|RUNPATH'
         readelf -d "$PKG/lib/libwayland-server.so" | grep -E 'NEEDED|SONAME|RUNPATH'
+        echo "=== libffi (Android builds unversioned shared libraries) ==="
+        readelf -d "$PKG/lib/libffi.so" | grep -E 'NEEDED|SONAME'
         readelf -d "$PKG/lib/liblws.so" | grep -q 'RUNPATH.*\$ORIGIN'
         readelf -d "$PKG/lib/libwayland-server.so" | grep -q 'RUNPATH.*\$ORIGIN'
         # Every non-Android-system dependency must be bundled in lib/.
