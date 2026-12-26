@@ -411,6 +411,11 @@ static int control_accept(int fd, uint32_t mask, void *data) {
         continue;
       break;
     }
+    /* Be explicit about O_NONBLOCK; some emulators and libcs do not carry
+     * the accept4 flag through. */
+    const int cflags = fcntl(cfd, F_GETFL);
+    if (cflags >= 0)
+      fcntl(cfd, F_SETFL, cflags | O_NONBLOCK);
     struct control_conn *conn = calloc(1, sizeof(*conn));
     if (!conn) {
       close(cfd);
