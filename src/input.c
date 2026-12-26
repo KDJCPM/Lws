@@ -823,6 +823,12 @@ static void control_conn_close(struct control_conn *conn) {
 bool lws_control_init(struct lws *lws, int listen_fd) {
   if (listen_fd < 0)
     return true;
+  /* accept4()'s flags only affect the accepted socket; the listener itself
+   * must be non-blocking or the accept loop would block after the first
+   * connection. */
+  const int flags = fcntl(listen_fd, F_GETFL);
+  if (flags >= 0)
+    fcntl(listen_fd, F_SETFL, flags | O_NONBLOCK);
   struct lws_control *ctl = calloc(1, sizeof(*ctl));
   if (!ctl)
     return false;
