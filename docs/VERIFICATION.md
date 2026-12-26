@@ -26,10 +26,17 @@ Java/Android SDK build-tools，也不使用 musl 或静态链接。
     `libc.so`；除 `libc.so`/`libm.so`/`libdl.so` 这些 Android 系统库外，其余
     `NEEDED` 全部存在于包的 `lib/`；
   - 包内没有 jar/dex/apk；`SHA256SUMS` 自检通过。
-- 当前发布：[v0.2.0](https://github.com/KDJCPM/Lws/releases/tag/v0.2.0)。
-  发布 tar.gz 的 SHA-256 与上传的 `SHA256SUMS` 一致（发布后填入：
-  `________`；构建/测试阶段的 d14efe9 产物为
-  `4d8d20761b3199db1faa1ac771815b0ba6b50d5d6151d49e1fe28b8f6acc9f16`）。
+- 当前发布：[v0.2.0](https://github.com/KDJCPM/Lws/releases/tag/v0.2.0)，
+  由 tag 运行 [51969562814](https://github.com/KDJCPM/Lws/actions/runs/51969562814)
+  （提交 `8b392c0de983`）的 build + test + release 三个 job 产出；发布 tar.gz
+  8,228,758 字节，SHA-256 为
+  `c23c175f399b555d3e1d629d7fc13cc559a6bf882349ce925c6ca743c3f95526`，与
+  Release 附带的 `SHA256SUMS` 一致。下载后实测：
+  `sha256sum -c` → `OK`；解包后 `qemu-aarch64-static -L <Android 10 sysroot>
+  lws/bin/lws --version` → `Lws 0.2.0 (8b392c0de983)`，`--no-output
+  --screenshot` 正常写出 PNG。构建/测试阶段的 `d14efe9` 产物 SHA-256 为
+  `4d8d20761b3199db1faa1ac771815b0ba6b50d5d6151d49e1fe28b8f6acc9f16`
+  （仅 `src/main.c` 错误提示和文档不同，包内 `LWS_GIT_REV` 因而变化）。
 
   ```sh
   sha256sum -c SHA256SUMS
@@ -67,10 +74,10 @@ Java/Android SDK build-tools，也不使用 musl 或静态链接。
    真正交付的 ARM64 包在 Android 10 的 bionic linker/libc 下加载，并通过
    `$ORIGIN/../lib` 找到随包动态库；不是另一份静态构建。
 
-最近一次通过：run
-[51968332287](https://github.com/KDJCPM/Lws/actions/runs/51968332287)
-（提交 `d14efe9fbc7d`，包含 Transaction z 序提升和 CI sysroot 路径修正），
-构建、校验、host 测试、qemu 测试全部成功：
+最近一次通过：tag 运行
+[51969562814](https://github.com/KDJCPM/Lws/actions/runs/51969562814)
+（提交 `8b392c0de983`；同代码的 [51968332287](https://github.com/KDJCPM/Lws/actions/runs/51968332287)
+首次验证了 Transaction z 序提升），构建、校验、host 测试、qemu 测试全部成功：
 
 ```
 PASS T1 ... T7
@@ -104,7 +111,7 @@ ALL TESTS PASSED (569 checks)     # ARM64 package under qemu + Android 10 bionic
 运行不编译）复核：
 
 - `sha256sum -c SHA256SUMS` → `OK`；
-- `lws --version` → `Lws 0.2.0 (d14efe9fbc7d)`（证明 RUNPATH 找到了包内
+- `lws --version` → `Lws 0.2.0 (8b392c0de983)`（证明 RUNPATH 找到了包内
   `liblws.so`/`libwayland-server.so`/`libffi.so`；仅靠 sysroot 里的
   linker/libc/libm/libdl 无法提供这些库）；
 - `lws --no-output --size 320x200 --exit-after 1 --screenshot /tmp/lws-local.png`
