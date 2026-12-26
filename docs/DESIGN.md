@@ -71,7 +71,7 @@ chain. See `docs/ANDROID10-ABI.md` for the verified private-ABI layout.
 | Wayland core, surface plumbing, windows/MRU, xdg-shell, icon, decoration, output | `src/compositor.c`, `src/surface.c`, `src/xdg.c`, `src/output.c` | core |
 | Seat, keyboard/pointer/touch forwarding, keymap, focus | `src/seat.c` | seat |
 | Recent-tasks state/render, text/fonts, icons, software cursor | `src/overview.c`, `src/render.c`, `src/text.c` | ui |
-| Android direct output, input probe | `src/android_display.c`, `src/android_display.h`, `src/probe.c` | androidc |
+| Android direct output, input probe | `src/android_display.c`, `src/android_display.h`, `src/probe.c` | android |
 | Wayland test client and integration tests | `tests/test_window.c`, `tests/run-tests.sh` | test |
 
 Do not edit files outside your scope; ask the lead for header changes.

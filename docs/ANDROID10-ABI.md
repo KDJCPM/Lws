@@ -71,10 +71,10 @@ Then:
 4. destroy through the vtable's D1 entry (complete-object destructor, does not
    free the raw storage).
 
-If any of those symbols is missing on a ROM, the raise is skipped with a
-verbose warning and the layer stays at `z=0`. If `apply` returns an error,
-`lws_android_display_open()` fails rather than pretending the screen was
-taken over. The relevant exported symbols in VNDK v29 `libgui.so`:
+If any of those symbols is missing on a ROM, the raise is skipped with an
+always-visible `lws: android: warning: ...` and the layer stays at `z=0`. If
+`apply` returns an error, `lws_android_display_open()` fails rather than
+pretending the screen was taken over. The relevant exported symbols in VNDK v29 `libgui.so`:
 
 | Symbol | Purpose |
 |---|---|
@@ -92,6 +92,21 @@ taken over. The relevant exported symbols in VNDK v29 `libgui.so`:
 `ActivityManager.checkComponentPermission`, which returns
 `PERMISSION_GRANTED` for `appId == ROOT_UID (0)` or `SYSTEM_UID` (Android 10
 `ActivityManager.java` lines 3732-3738), so `addToCurrentState` is true.
+
+## Binder pre-checks
+
+Before `getDefault()`, Lws calls `AServiceManager_checkService("SurfaceFlinger")`
+when `libbinder_ndk.so` exports it. A null result fails open with a clear error,
+because libgui's own `ComposerService::connectLocked()` would otherwise retry
+`getService("SurfaceFlinger")` forever. If `libbinder_ndk.so` or the symbol is
+absent the check is skipped.
+
+Lws also probes `/dev/binder` and `/dev/binderfs/binder` and prints an advisory
+warning if neither can be opened. Android 10 `ProcessState` defaults to
+`/dev/binder` and aborts if it cannot open it, but the probe is not fatal so a
+ROM with a different binder path can still be attempted. `libbinder`'s
+`ProcessState::self()`/`startThreadPool()` are resolved as a fallback for the
+binder thread pool if `ABinderProcess_startThreadPool` is missing.
 
 ## Surface and ANativeWindow
 

@@ -390,8 +390,8 @@ int lws_main(int argc, char **argv) {
   if (!lws_android_display_open(&display, config->width, config->height,
                                 config->verbose)) {
     fprintf(stderr,
-            "lws: cannot create the Android SurfaceFlinger layer. Run as root\n"
-            "on Android 10 ARM64 from the extracted package, or use\n"
+            "lws: cannot create the Android display layer (see the error above).\n"
+            "Run as root on Android 10 ARM64 from the extracted package, or use\n"
             "--no-output for headless composition.\n");
     return 1;
   }
