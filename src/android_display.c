@@ -20,14 +20,29 @@
  *   check.  The old Java helper dropped to uid 1000/gid 1003 because it ran
  *   under app_process; a root C process does not need to.
  *
- * Why no Transaction is needed on Android 10:
- *   Android 10 libgui exports no default SurfaceComposerClient::Transaction
- *   constructor (only Transaction(Transaction const&), setLayer/show/apply
- *   helpers; verified with readelf on VNDK v29 libgui10.so), so there is no
- *   transaction object we could construct.  createLayer() with
- *   addToCurrentState=true makes the layer part of the current state, and a
- *   fresh layer defaults to z=0, layerStack=0 and flags=0 (visible) on the
- *   default display.  The layer is therefore shown as created.
+ * Layer z-order (why a Transaction is still needed):
+ *   createLayer() with addToCurrentState=true adds the layer to
+ *   mCurrentState, and a fresh layer defaults to z=0, layerStack=0 and
+ *   flags=0 (not hidden).  But Android 10 WindowManager gives the wallpaper
+ *   z=11000 and app windows z=21000 (APPLICATION_LAYER 2 * 10000 + 1000),
+ *   and LayerVector sorts by layerStack, then z, then sequence, drawing low z
+ *   first.  A z=0 layer is therefore at the bottom, behind the launcher,
+ *   wallpaper and system bars; the old Java helper raised it with
+ *   Transaction::setLayer(layer, Integer.MAX_VALUE - 1).  createSurface
+ *   alone does not give a visible screen takeover.
+ *
+ *   Android 10 libgui exports no out-of-line default
+ *   SurfaceComposerClient::Transaction constructor (only the copy
+ *   constructor, setLayer/show/apply and the exported vtable
+ *   _ZTVN7android21SurfaceComposerClient11TransactionE).  The default
+ *   constructor is `= default` inline, and its exact layout is visible in
+ *   libgui10.so's SurfaceControl::destroy() (which constructs one) and in the
+ *   copy constructor.  raise_layer() rebuilds that empty Transaction (its
+ *   vtable, two empty unordered_maps, an empty SortedVector<DisplayState>,
+ *   mDesiredPresentTime=-1 and mStatus=0), calls the exported
+ *   setLayer/show/apply, and destroys it through the vtable's complete-object
+ *   destructor.  If any of those symbols is missing on a ROM, the raise is
+ *   skipped and the layer stays at z=0 (best effort) instead of failing.
  *
  * ABI notes (AArch64, AAPCS64):
  *   - Functions returning android::sp<T> return a non-trivial C++ object
@@ -113,6 +128,9 @@ _Static_assert(sizeof(void (*)(void)) == sizeof(void *),
 #define LWS_ANDROID_WAKE_LOCK_PATH "/sys/power/wake_lock"
 #define LWS_ANDROID_WAKE_UNLOCK_PATH "/sys/power/wake_unlock"
 #define LWS_ANDROID_WAKE_LOCK_NAME "lws"
+
+/* Same top z-order the old Java helper used (Integer.MAX_VALUE - 1). */
+#define LWS_ANDROID_TOP_Z 0x7ffffffe
 
 /* ------------------------------------------------------------------------- */
 /* Logging                                                                   */
@@ -213,6 +231,16 @@ typedef void (*lws_fn_start_thread_pool)(void *process_state);
 typedef void (*lws_fn_dec_strong)(void *binder);
 typedef void *(*lws_fn_check_service)(const char *name);
 
+/* Android 10 Transaction ABI used only to raise the layer above the system
+ * UI; see raise_layer(). */
+typedef void (*lws_fn_sorted_vector_ctor)(void *self, size_t item_size,
+                                          uint32_t flags);
+typedef void *(*lws_fn_tx_set_layer)(void *transaction,
+                                     const void *control_sp, int32_t z);
+typedef void *(*lws_fn_tx_show)(void *transaction, const void *control_sp);
+typedef int32_t (*lws_fn_tx_apply)(void *transaction, bool synchronous);
+typedef void (*lws_fn_tx_destructor)(void *transaction);
+
 struct lws_android_impl {
   bool verbose;
 
@@ -237,6 +265,15 @@ struct lws_android_impl {
   lws_fn_disconnect disconnect;
   lws_fn_get_surface get_surface;
   lws_fn_metadata_ctor metadata_ctor;
+
+  /* Optional Android 10 Transaction ABI used to raise the layer above the
+   * system UI (see raise_layer).  All of these must resolve together. */
+  void *txn_vtable;
+  void *display_states_vtable;
+  lws_fn_sorted_vector_ctor sorted_vector_ctor;
+  lws_fn_tx_set_layer tx_set_layer;
+  lws_fn_tx_show tx_show;
+  lws_fn_tx_apply tx_apply;
 
   /* libutils. */
   lws_fn_string8_ctor string8_ctor;
@@ -271,6 +308,7 @@ struct lws_android_impl {
   unsigned char string8[128] __attribute__((aligned(16)));
   unsigned char metadata[512] __attribute__((aligned(16)));
   struct lws_sp_result control_sp;
+  unsigned char transaction[512] __attribute__((aligned(16)));
   bool string8_constructed;
 };
 
@@ -848,6 +886,51 @@ static bool load_utils_api(struct lws_android_impl *impl, char *error,
   return true;
 }
 
+/* Resolves the Android 10 Transaction pieces used by raise_layer().  The
+ * exported vtables and Transaction methods live in libgui; the
+ * SortedVectorImpl item-size/flags base constructor is an undefined import in
+ * libgui and exported by libutils (with libgui's dependency group as the
+ * fallback).  All pieces must resolve together, otherwise the raise is
+ * skipped rather than touching an incomplete ABI. */
+static void load_transaction_api(struct lws_android_impl *impl) {
+  void *gui = impl->gui_handle;
+  void *utils = impl->utils_handle ? impl->utils_handle : impl->gui_handle;
+  bool ok = true;
+  if (!resolve_fn(gui,
+                  "_ZTVN7android21SurfaceComposerClient11TransactionE",
+                  &impl->txn_vtable, sizeof(impl->txn_vtable)))
+    ok = false;
+  if (!resolve_fn(gui, "_ZTVN7android12SortedVectorINS_12DisplayStateEEE",
+                  &impl->display_states_vtable,
+                  sizeof(impl->display_states_vtable)))
+    ok = false;
+  if (!resolve_fn(utils, "_ZN7android16SortedVectorImplC2Emj",
+                  &impl->sorted_vector_ctor,
+                  sizeof(impl->sorted_vector_ctor)))
+    ok = false;
+  if (!resolve_fn(gui,
+                  "_ZN7android21SurfaceComposerClient11Transaction8setLayerERKN"
+                  "S_2spINS_14SurfaceControlEEEi",
+                  &impl->tx_set_layer, sizeof(impl->tx_set_layer)))
+    ok = false;
+  if (!resolve_fn(gui,
+                  "_ZN7android21SurfaceComposerClient11Transaction4showERKNS_2sp"
+                  "INS_14SurfaceControlEEE",
+                  &impl->tx_show, sizeof(impl->tx_show)))
+    ok = false;
+  if (!resolve_fn(gui, "_ZN7android21SurfaceComposerClient11Transaction5applyEb",
+                  &impl->tx_apply, sizeof(impl->tx_apply)))
+    ok = false;
+  if (ok)
+    log_verbose(impl->verbose,
+                "transaction: Android 10 Transaction ABI resolved (layer "
+                "z-order raise enabled)");
+  else
+    log_verbose(impl->verbose,
+                "transaction: Android 10 Transaction ABI incomplete; layer "
+                "will stay at z=0 (possibly below the system UI)");
+}
+
 /* Best effort: binder thread pool and the SurfaceFlinger service pre-check are
  * optional.  The pre-check avoids libgui's infinite reconnect loop when
  * SurfaceFlinger is missing or denied by SELinux. */
@@ -1012,6 +1095,134 @@ static void destroy_impl(struct lws_android_impl *impl) {
 }
 
 /* ------------------------------------------------------------------------- */
+/* Layer z-order                                                             */
+/* ------------------------------------------------------------------------- */
+
+/* Returns true if the vtable at `vtable` has a non-null first function entry
+ * (at +0x10: offset-to-top and typeinfo come first in the Itanium ABI). */
+static bool vtable_entry_present(const void *vtable, size_t offset) {
+  if (!vtable)
+    return false;
+  void *entry = NULL;
+  memcpy(&entry, (const unsigned char *)vtable + offset, sizeof(entry));
+  return entry != NULL;
+}
+
+static bool transaction_available(const struct lws_android_impl *impl) {
+  return impl->txn_vtable != NULL && impl->display_states_vtable != NULL &&
+         impl->sorted_vector_ctor != NULL && impl->tx_set_layer != NULL &&
+         impl->tx_show != NULL && impl->tx_apply != NULL &&
+         vtable_entry_present(impl->txn_vtable, 16) &&
+         vtable_entry_present(impl->display_states_vtable, 16);
+}
+
+/* Raises the layer above Android's system UI.
+ *
+ * Android 10 WindowManager assigns the wallpaper z=11000 and app windows
+ * z=21000 (APPLICATION_LAYER 2 * 10000 + 1000); LayerVector sorts by
+ * layerStack, then z, then sequence, and SurfaceFlinger draws low z first.
+ * A fresh layer at z=0/layerStack=0 is therefore at the bottom, behind the
+ * launcher and wallpaper, even though its flags say it is visible.  The old
+ * Java helper raised it to Integer.MAX_VALUE - 1 with a Transaction, which
+ * Android 10 libgui has no out-of-line default constructor for.
+ *
+ * The default constructor is `= default` inline, so its ABI layout is fixed
+ * by the Android 10 (VNDK v29) headers and observable in libgui10.so:
+ *   - SurfaceControl::destroy() contains the inlined default constructor;
+ *   - Transaction::Transaction(Transaction const&) builds the same members
+ *     and copies the scalars;
+ *   - Transaction::apply() reads mStatus at offset 0xb8.
+ * Verified object layout (0xc0 bytes, 8/16-byte aligned):
+ *   +0x00  vptr = Transaction vtable + 0x10 (vtable symbol is exported; its
+ *          +0x10 entry is the complete-object destructor D1, +0x18 is D0)
+ *   +0x08  mComposerStates  (libc++ unordered_map, empty: zeros, with
+ *                           max_load_factor 1.0f at +0x28)
+ *   +0x30  mDisplayStates   (SortedVector<DisplayState>, 0x28 bytes; item
+ *                           size 0x48; SortedVectorImpl base ctor then the
+ *                           SortedVector<DisplayState> vtable)
+ *   +0x58  mListenerCallbacks (unordered_map, empty, max_load 1.0f at +0x78)
+ *   +0x80  mForceSynchronous, +0x84 mTransactionNestCount, bools at +0x88
+ *   +0x90  mDesiredPresentTime (int64, -1)
+ *   +0x98  mInputWindowCommands (empty vector + flags, all zero)
+ *   +0xb8  mStatus (int32, 0)
+ *
+ * We construct this object, call the exported setLayer/show/apply, then
+ * destroy it through D1 and zero the buffer.  If any piece of that ABI is
+ * missing on a ROM, the raise is skipped and the layer stays at z=0 (best
+ * effort).  A failure from apply() is reported as an open failure because the
+ * layer would otherwise be hidden behind Android's windows. */
+static bool raise_layer(struct lws_android_impl *impl, char *error,
+                        size_t error_size) {
+  if (!transaction_available(impl)) {
+    log_error("warning: Android 10 Transaction ABI is unavailable, so the "
+              "layer cannot be raised above the system UI; leaving it at z=0 "
+              "(it may be hidden behind Android's windows).");
+    return true;
+  }
+
+  unsigned char *txn = impl->transaction;
+  memset(txn, 0, sizeof(impl->transaction));
+
+  /* vptr = vtable symbol + 0x10 (offset-to-top and typeinfo come first). */
+  void *vptr = (void *)((const unsigned char *)impl->txn_vtable + 16);
+  memcpy(txn + 0x00, &vptr, sizeof(vptr));
+
+  /* Empty libc++ unordered_maps: max_load_factor 1.0f at +0x28 and +0x78. */
+  const float load_factor = 1.0f;
+  memcpy(txn + 0x28, &load_factor, sizeof(load_factor));
+  memcpy(txn + 0x78, &load_factor, sizeof(load_factor));
+
+  /* mDisplayStates: construct the SortedVectorImpl base at +0x30, then put
+   * the derived SortedVector<DisplayState> vtable in place, exactly as the
+   * inlined Transaction() default constructor does. */
+  impl->sorted_vector_ctor(txn + 0x30, 0x48u, 0u);
+  void *display_states_vptr =
+      (void *)((const unsigned char *)impl->display_states_vtable + 16);
+  memcpy(txn + 0x30, &display_states_vptr, sizeof(display_states_vptr));
+
+  /* mDesiredPresentTime = -1; mStatus at +0xb8 stays 0 from the memset. */
+  const int64_t desired_present_time = -1;
+  memcpy(txn + 0x90, &desired_present_time, sizeof(desired_present_time));
+
+  /* control_sp's first word is the sp<SurfaceControl> pointer; setLayer and
+   * show take const sp<SurfaceControl>&. */
+  impl->tx_set_layer(txn, &impl->control_sp, LWS_ANDROID_TOP_Z);
+  impl->tx_show(txn, &impl->control_sp);
+  /* Asynchronous apply, like the old Java `Transaction.apply()`: SF updates
+   * mCurrentState before setTransactionState returns, and a synchronous apply
+   * would additionally wait for the next SF commit (up to 5 s if the panel is
+   * off). */
+  const int32_t status = impl->tx_apply(txn, false);
+
+  /* Destroy through the vtable's complete-object destructor (D1): it releases
+   * the sp references held in the maps and frees their nodes, without
+   * freeing our raw buffer. */
+  void *destructor_address = NULL;
+  memcpy(&destructor_address,
+         (const unsigned char *)impl->txn_vtable + 16,
+         sizeof(destructor_address));
+  if (destructor_address) {
+    lws_fn_tx_destructor destroy = NULL;
+    memcpy(&destroy, &destructor_address, sizeof(destroy));
+    destroy(txn);
+  }
+  memset(txn, 0, sizeof(impl->transaction));
+
+  if (status != 0) {
+    snprintf(error, error_size,
+             "SurfaceFlinger refused to raise the layer above the system UI "
+             "(Transaction::setLayer(%d)/show/apply returned status %d: %s); "
+             "without it the layer would stay behind Android's windows",
+             (int)LWS_ANDROID_TOP_Z, (int)status, status_hint(status));
+    return false;
+  }
+  log_verbose(impl->verbose,
+              "layer z-order: setLayer(%d) + show applied (status 0)",
+              (int)LWS_ANDROID_TOP_Z);
+  return true;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Open                                                                      */
 /* ------------------------------------------------------------------------- */
 
@@ -1081,6 +1292,7 @@ bool lws_android_display_open(struct lws_android_display *display, int width,
     free(impl);
     return false;
   }
+  load_transaction_api(impl);
   load_binder_api(impl);
 
   start_binder_pool(impl);
@@ -1159,6 +1371,15 @@ bool lws_android_display_open(struct lws_android_display *display, int width,
       return false;
     }
     log_verbose(verbose, "SurfaceControl: validate=ok");
+  }
+
+  /* Raise the layer above the launcher/wallpaper/system bars; without this it
+   * would sit at z=0 behind them (see raise_layer). */
+  char raise_error[512] = "";
+  if (!raise_layer(impl, raise_error, sizeof(raise_error))) {
+    log_error("%s", raise_error);
+    destroy_impl(impl);
+    return false;
   }
 
   /* SurfaceControl::getSurface() const -> sp<Surface> (again via x8). */

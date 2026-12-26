@@ -67,10 +67,12 @@ int lws_android_display_query_size(int *width, int *height);
  * (not root, binder/libgui unavailable, missing symbol, SurfaceFlinger
  * refused, or an unexpected Surface layout) and leaves *display zeroed.
  *
- * The layer is visible without any SurfaceFlinger transaction on Android 10:
- * createSurfaceChecked adds a root layer to mCurrentState for root callers and
- * a new layer defaults to z=0, layerStack=0, flags=0 (visible).  Android 10
- * libgui has no default Transaction constructor, so none is submitted. */
+ * On Android 10 createSurfaceChecked adds a root layer to mCurrentState for
+ * root callers.  The new layer defaults to z=0/layerStack=0/flags=0, which is
+ * below the launcher and wallpaper (WindowManager uses z>=11000), so open()
+ * also raises it above the system UI with a best-effort Transaction built
+ * from the Android 10 libgui ABI (see android_display.c).  If that ABI is not
+ * available on a ROM, the layer is left at z=0. */
 bool lws_android_display_open(struct lws_android_display *display, int width,
                               int height, bool verbose);
 

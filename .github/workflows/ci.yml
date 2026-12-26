@@ -155,9 +155,7 @@ jobs:
       run: scripts/fetch-android10-sysroot.sh build/android10-sysroot
 
     - name: Run tests against the ARM64 package under qemu
-      env:
-        LWS_ANDROID_SYSROOT: ${{ github.workspace }}/build/android10-sysroot
-      run: tests/run-tests.sh qemu extracted/lws/bin/lws
+      run: LWS_ANDROID_SYSROOT="$PWD/build/android10-sysroot" tests/run-tests.sh qemu extracted/lws/bin/lws
 
     - name: Upload test screenshots
       if: always()

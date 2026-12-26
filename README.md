@@ -33,8 +33,11 @@ Wayland 画面。除 Android 系统库外的依赖全部编译成动态库，随
   `$ORIGIN/../lib` 解析。
 - **直接 SurfaceFlinger 图层**：以 root 运行，用 `dlopen("libgui.so")` 解析
   Android 10 的 `SurfaceComposerClient` 私有 ABI，调用
-  `createSurfaceChecked` 创建 RGBA_8888 全屏 root layer，再取
-  `SurfaceControl::getSurface()`，把其中的 `ANativeWindow` 交给
+  `createSurfaceChecked` 创建 RGBA_8888 全屏 root layer；因为 Android 10 的
+  WindowManager 给壁纸/应用窗口的 z 序是 11000/21000，新图层默认 z=0 会被压在
+  下面，Lws 还会按 Android 10 的 `Transaction` 内存布局（vtable + 内联默认构造
+  的成员布局）调用 `setLayer(INT_MAX-1)`/`show`/`apply(false)` 把它提到最上层。
+  然后取 `SurfaceControl::getSurface()`，把其中的 `ANativeWindow` 交给
   `ANativeWindow_lock`/`unlockAndPost` 呈现。不需要 WindowManager、Activity、
   Java 或 Zygone 的屏幕进程。
 - **全屏、无装饰**：每个 `xdg_toplevel` 都按 output 尺寸配置为
@@ -318,8 +321,9 @@ tar -xzf lws-v0.2.0-android10-arm64.tar.gz
    └─ android_display.c
         ├─ dlopen("libgui.so") → SurfaceComposerClient::getDefault /
         │   createSurfaceChecked / SurfaceControl::getSurface
+        ├─ Android 10 Transaction 布局 → setLayer(INT_MAX-1)/show/apply(false)
         ├─ dlopen("libandroid.so") → ANativeWindow_lock / unlockAndPost
-        └─ 输出 RGBA_8888 到 SurfaceFlinger 根图层
+        └─ 输出 RGBA_8888 到 SurfaceFlinger 顶层 root 图层
 ```
 
 - **`src/compositor.c`**：Wayland display、输出、MRU 窗口管理、重绘调度、
@@ -356,8 +360,12 @@ GPL-3.0-or-later 发布。
   的 ROM。`libgui.so` 加载失败/符号缺失/SurfaceFlinger 拒绝时会打印具体原因。
 - Android 输出需要 root：创建 SurfaceFlinger 根图层、打开 `/dev/input` 并抓取
   设备。root uid 0 在 Android 10 的权限检查中被视为 system/root，可访问
-  SurfaceFlinger；图层为可见的 z=0、layerStack=0 根图层（Android 10 没有公开的
-  `Transaction` 默认构造函数，因此不额外设置 z 序）。
+  SurfaceFlinger。图层创建后默认 z=0；Lws 用一套按 Android 10 VNDK v29 反推并
+  核对的 `Transaction` 内存布局（其默认构造函数是内联的，libgui 不导出）调用
+  `setLayer(INT_MAX-1)`、`show`、`apply(false)`，把它提到系统 UI 之上。若某个
+  ROM 缺少 Transaction vtable/方法符号，Lws 会打印警告并保留 z=0（可能被 Android
+  界面遮挡）；若 `apply` 返回错误则启动失败。详见
+  [`docs/ANDROID10-ABI.md`](docs/ANDROID10-ABI.md)。
 - Android 输出使用面板自然方向，不跟随系统旋转；横屏使用建议用 `--size` 调整或
   在无头模式渲染。
 - 不主动关闭屏幕/调整亮度/音量，也不接管电源键；`/sys/power/wake_lock` 为
@@ -367,8 +375,9 @@ GPL-3.0-or-later 发布。
   把该窗口从任务列表移除。
 - 输入热插拔：启动时扫描 `/dev/input/event*`；运行中新增设备需要重启 Lws。
 - 测试环境没有 Android 设备/SurfaceFlinger：默认输出的真机路径未在 CI 中实跑；
-  CI 验证的是同一包在 Android 10 bionic 下的无头合成、以及 `libgui` 符号与 ABI
-  的静态核对。
+  CI 验证的是同一包在 Android 10 bionic 下的无头合成、`libgui` 符号与 ABI
+  的静态核对，以及 `Transaction` 布局在 VNDK v29 `libgui.so` 反汇编中的核对。
+  真机上首次运行请用 `-v` 查看已解析的符号与 `layer z-order: ... applied` 日志。
 
 ## 测试
 

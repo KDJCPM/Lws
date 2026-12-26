@@ -9,9 +9,12 @@ dex, JNI, or `app_process`.
 Android output is created in-process from pure C: `android_display.c` dlopens
 the Android system libraries `libgui.so`, `libutils.so`, `libandroid.so` and
 `libbinder_ndk.so`, calls `SurfaceComposerClient::getDefault`,
-`createSurfaceChecked`, `SurfaceControl::getSurface`, and presents through the
-`ANativeWindow` subobject with `ANativeWindow_lock`/`unlockAndPost`. Only bionic
-(`libc`, `libm`, `libdl`) is linked at build time besides the bundled chain.
+`createSurfaceChecked`, raises the root layer above the system UI with a
+reconstructed Android 10 `Transaction` (`setLayer(INT_MAX-1)`, `show`,
+`apply(false)`), then gets `SurfaceControl::getSurface` and presents through
+the `ANativeWindow` subobject with `ANativeWindow_lock`/`unlockAndPost`. Only
+bionic (`libc`, `libm`, `libdl`) is linked at build time besides the bundled
+chain. See `docs/ANDROID10-ABI.md` for the verified private-ABI layout.
 
 ## Behaviour contract
 
@@ -49,9 +52,13 @@ the Android system libraries `libgui.so`, `libutils.so`, `libandroid.so` and
   from C, runs the compositor, and presents RGBA_8888 pixels through the
   layer's `ANativeWindow`. Root uid 0 passes Android 10's
   `callingThreadHasUnscopedSurfaceFlingerAccess` check; the layer is created
-  with AOSP defaults z=0, layerStack=0, flags=0 (visible). Android 10 libgui
-  has no exported default `SurfaceComposerClient::Transaction` constructor, so
-  no z-order transaction is issued.
+  with AOSP defaults z=0, layerStack=0, flags=0 (visible), which would sit
+  below wallpaper (z=11000) and app windows (z=21000). Because Android 10
+  libgui has no exported default `Transaction` constructor, `android_display.c`
+  reconstructs its inline default layout (vtable + empty maps/SortedVector)
+  and calls the exported `setLayer`/`show`/`apply` to put the layer at
+  `INT_MAX-1`. Missing Transaction symbols fall back to z=0 with a warning; an
+  `apply` failure is a startup failure.
 - Only Android 10 (API 29) ARM64 is built. `make` produces
   `output/lws/{bin,lib}` and `dist/lws-v<version>-android10-arm64.tar.gz`;
   there is no 32-bit, x86, APK, jar/dex, Magisk module, or Android 11+ artifact.

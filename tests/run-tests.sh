@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 # Lws integration tests.
 #
-#   tests/run-tests.sh host <path-to-lws>     e.g. output/host/lws
-#   tests/run-tests.sh qemu <path-to-lws>     e.g. output/lws (ARM64 artifact)
+#   tests/run-tests.sh host <path-to-lws>     e.g. output/host/lws/bin/lws
+#   tests/run-tests.sh qemu <path-to-lws>     e.g. extracted/lws/bin/lws (ARM64 package)
 #
-# `qemu` runs the static ARM64 binary under qemu-aarch64-static; the Wayland
-# test client is always the host build (make test-client -> output/host/test-window).
-# The suite starts Lws headless, drives it over the control socket, checks
-# screenshots and writes everything to tests/out/.
+# `qemu` runs the ARM64 package binary under qemu-aarch64-static with an
+# Android 10 bionic sysroot (LWS_ANDROID_SYSROOT, see
+# scripts/fetch-android10-sysroot.sh); the Wayland test client is always the
+# host build (make test-client -> output/host/test-window). The suite starts
+# Lws headless, drives it over the control socket, checks screenshots and
+# writes everything to tests/out/.
 #
 # Environment overrides:
 #   LWS_TEST_CLIENT   path to test-window (default output/host/test-window)
 #   QEMU              qemu-aarch64-static wrapper for qemu mode
+#   LWS_ANDROID_SYSROOT  Android 10 bionic sysroot for qemu mode (passed as qemu -L)
 #   PYTHON            python3 interpreter
 #
 # Nothing is compiled here; run `make test-client` (or `make host`) first.
@@ -21,8 +24,8 @@ set -u
 usage() {
   echo "usage: $0 host|qemu <path-to-lws>" >&2
   echo "  host  run a native host build, e.g. tests/run-tests.sh host output/host/lws" >&2
-  echo "  qemu  run the ARM64 artifact under qemu-aarch64-static, e.g." >&2
-  echo "        tests/run-tests.sh qemu output/lws" >&2
+  echo "  qemu  run the ARM64 package under qemu-aarch64-static, e.g." >&2
+  echo "        LWS_ANDROID_SYSROOT=build/android10-sysroot tests/run-tests.sh qemu extracted/lws/bin/lws" >&2
   exit 2
 }
 
