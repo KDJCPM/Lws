@@ -10,7 +10,8 @@ Magisk 模块或配套 App，也不需要 Zygone 的任何可执行文件。和 
 **一个**可执行文件里，像 KWin / labwc 一样自己就是一个完整的合成器。
 
 仓库：<https://github.com/KDJCPM/Lws>  
-作者：<https://github.com/KDJCPM>
+作者：<https://github.com/KDJCPM>  
+发布：[v0.1.0](https://github.com/KDJCPM/Lws/releases/tag/v0.1.0) · CI：[Actions](https://github.com/KDJCPM/Lws/actions)
 
 ![最近任务界面](docs/screenshot.png)
 
@@ -231,7 +232,10 @@ gh run download --repo KDJCPM/Lws --name lws-android10-arm64
 sha256sum -c SHA256SUMS
 ```
 
-或从 Releases 页面下载 `lws`。
+或从 [Releases](https://github.com/KDJCPM/Lws/releases/latest) 页面下载 `lws`、
+`SHA256SUMS` 与 `CHANGELOG.md`。当前 `v0.1.0` 的 `lws` SHA-256 为
+`7b96d8a3432dc2599237a5c8ef91689be70c6e78027cd453fd15d33d69751b84`，可在
+[`docs/VERIFICATION.md`](docs/VERIFICATION.md) 查看构建与测试记录。
 
 ### 本地只读检查（可选）
 

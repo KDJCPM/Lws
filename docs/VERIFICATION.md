@@ -14,11 +14,13 @@ build-tools 36.0.0、NDK 27.2.12479018）、JDK 21、musl ARM64 交叉工具链�
 - 构建完成后工作流检查 `file output/lws` 为 `ELF 64-bit LSB ... ARM aarch64,
   statically linked`，计算 `SHA256SUMS`，并上传 artifact
   `lws-android10-arm64`。
-- 当前已验证的构建运行：
-  [run 51956527059](https://github.com/KDJCPM/Lws/actions/runs/51956527059)
-  （提交 `1318d071b9a0`）。
-- 当前产物约 20 MB（`lws` 单个文件）；发布时 `SHA256SUMS` 随附在 GitHub
-  Release 中。可下载后执行：
+- 当前发布：[v0.1.0](https://github.com/KDJCPM/Lws/releases/tag/v0.1.0)，由 tag
+  构建运行
+  [run 51957982861](https://github.com/KDJCPM/Lws/actions/runs/51957982861)
+  （提交 `a18cca5ea5fb`）产出；同一运行里的 host 与 qemu 测试均通过。
+- 发布产物约 20 MB（`lws` 单个文件），其 SHA-256 为
+  `7b96d8a3432dc2599237a5c8ef91689be70c6e78027cd453fd15d33d69751b84`，
+  与 Release 附带的 `SHA256SUMS` 一致。可下载后执行：
 
   ```sh
   sha256sum -c SHA256SUMS
@@ -36,7 +38,8 @@ build-tools 36.0.0、NDK 27.2.12479018）、JDK 21、musl ARM64 交叉工具链�
    的文件，而不是另一份构建。
 
 测试通过控制 socket 注入键盘、鼠标和触摸事件，并用 Pillow 对截图逐像素断言。
-当前结果：**569 项检查全部通过**（`ALL TESTS PASSED (569 checks)`）。覆盖内容：
+当前结果：host 与 qemu 两次运行均为 **569 项检查全部通过**
+（`ALL TESTS PASSED (569 checks)`；tag 运行同样通过）。覆盖内容：
 
 | 编号 | 内容 |
 |---|---|
