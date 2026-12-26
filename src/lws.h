@@ -16,7 +16,7 @@
 #include <xdg-shell-server-protocol.h>
 #include <xdg-toplevel-icon-v1-server-protocol.h>
 
-#define LWS_VERSION "0.1.1"
+#define LWS_VERSION "0.2.0"
 #define LWS_MAX_INPUTS 24
 #define LWS_COLS 4
 
@@ -51,12 +51,12 @@ struct lws_config {
 struct lws_output {
   int width, height, stride;
   uint32_t *pixels;
-  void *native_window;        /* ANativeWindow* on Android, NULL headless */
+  void *native_window;        /* opaque platform display handle, NULL headless */
   bool android;
 };
 
 struct lws_platform {
-  void *native_window;        /* ANativeWindow* for the Android output */
+  void *native_window;        /* opaque Android display handle (struct lws_android_display*) */
   int listen_fd;              /* bound Wayland listening socket */
   int control_fd;             /* bound automation socket, or -1 */
   int input_fds[LWS_MAX_INPUTS];
@@ -330,9 +330,8 @@ int64_t lws_now_ms(void);
 bool lws_mkdir_p(const char *path, int mode);
 void lws_unlink_quiet(const char *path);
 
-/* --- main.c helpers --- */
-int lws_android_launcher(const struct lws_config *config);
+/* --- main.c / probe.c helpers --- */
+int lws_main(int argc, char **argv);
 int lws_probe_inputs(const struct lws_config *config, int *fds, int max);
-bool lws_payload_unpack(const char *dir, char **jar_out, char **lib_out);
 
 #endif

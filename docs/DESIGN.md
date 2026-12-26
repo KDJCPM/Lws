@@ -1,10 +1,17 @@
 # Lws design and module contracts
 
-Lws is one static Android 10 ARM64 executable (`output/lws`). It is a complete
-Wayland compositor: clients connect to its `wayland-0` socket and are shown
-fullscreen. It does not need Zygone's daemon, module, or app. The Android
-screen helper (a small Java class plus `liblws.so`) is packed inside the
-executable, like Zygone packs its screen payload.
+Lws is a pure-C Wayland compositor packaged for Android 10 ARM64 as
+`bin/lws` plus `lib/` (`liblws.so`, `libwayland-server.so`, `libffi.so.8`).
+The executable has RUNPATH `$ORIGIN/../lib`; every non-Android-system
+dependency is bundled. It does not need Zygone's daemon, module, app, Java,
+dex, JNI, or `app_process`.
+
+Android output is created in-process from pure C: `android_display.c` dlopens
+the Android system libraries `libgui.so`, `libutils.so`, `libandroid.so` and
+`libbinder_ndk.so`, calls `SurfaceComposerClient::getDefault`,
+`createSurfaceChecked`, `SurfaceControl::getSurface`, and presents through the
+`ANativeWindow` subobject with `ANativeWindow_lock`/`unlockAndPost`. Only bionic
+(`libc`, `libm`, `libdl`) is linked at build time besides the bundled chain.
 
 ## Behaviour contract
 
@@ -35,15 +42,19 @@ executable, like Zygone packs its screen payload.
   - Touch dragging is a scroll; a tap is a click. Mouse click acts on press.
 - `--no-output` skips Android entirely: pure headless composition at
   `--size WxH` (default 1080x570), still serving Wayland, with screenshot and
-  record facilities. It must work under qemu-aarch64 without Android libraries.
-- Default output on Android: the launcher opens input devices, creates the
-  Wayland/control sockets, unpacks the payload, forks `app_process` as uid
-  1000/gid 1003 running `lws.Screen`, and waits. The screen helper creates a
-  fullscreen SurfaceControl layer and passes its `Surface` to JNI, where
-  `liblws.so` runs the compositor and presents pixels through
-  `ANativeWindow_lock`/`unlockAndPost`.
-- Only Android 10 (API 29) ARM64 is built. `make` produces `output/lws`;
-  there is no 32-bit, x86, APK, Magisk module, or Android 11+ artifact.
+  record facilities. It must work under qemu-aarch64 with only an Android 10
+  bionic linker/libc/libm/libdl sysroot.
+- Default output on Android: one root process opens the input devices, binds
+  the Wayland/control sockets, creates the SurfaceFlinger root layer directly
+  from C, runs the compositor, and presents RGBA_8888 pixels through the
+  layer's `ANativeWindow`. Root uid 0 passes Android 10's
+  `callingThreadHasUnscopedSurfaceFlingerAccess` check; the layer is created
+  with AOSP defaults z=0, layerStack=0, flags=0 (visible). Android 10 libgui
+  has no exported default `SurfaceComposerClient::Transaction` constructor, so
+  no z-order transaction is issued.
+- Only Android 10 (API 29) ARM64 is built. `make` produces
+  `output/lws/{bin,lib}` and `dist/lws-v<version>-android10-arm64.tar.gz`;
+  there is no 32-bit, x86, APK, jar/dex, Magisk module, or Android 11+ artifact.
 
 ## Module ownership
 
@@ -53,7 +64,7 @@ executable, like Zygone packs its screen payload.
 | Wayland core, surface plumbing, windows/MRU, xdg-shell, icon, decoration, output | `src/compositor.c`, `src/surface.c`, `src/xdg.c`, `src/output.c` | core |
 | Seat, keyboard/pointer/touch forwarding, keymap, focus | `src/seat.c` | seat |
 | Recent-tasks state/render, text/fonts, icons, software cursor | `src/overview.c`, `src/render.c`, `src/text.c` | ui |
-| Android JNI/output, launcher, payload/probe, Java screen | `src/android.c`, `src/launcher.c`, `src/payload.c`, `src/probe.c`, `java/lws/Screen.java` | android |
+| Android direct output, input probe | `src/android_display.c`, `src/android_display.h`, `src/probe.c` | androidc |
 | Wayland test client and integration tests | `tests/test_window.c`, `tests/run-tests.sh` | test |
 
 Do not edit files outside your scope; ask the lead for header changes.
@@ -122,8 +133,7 @@ the output; clients that honor the fullscreen configure match it 1:1.
 
 ## Control socket (automation and tests)
 
-`--control PATH` (or the launcher-created socket) accepts AF_UNIX stream
-connections with one command per line and replies one line starting `ok` or
+`--control PATH` accepts AF_UNIX stream connections with one command per line and replies one line starting `ok` or
 `err`. Commands:
 
 ```
@@ -146,8 +156,16 @@ useful for headless batch rendering.
 
 ## Testing
 
-`tests/run-tests.sh qemu output/lws` launches the ARM64 binary under
-`qemu-aarch64-static` with `--no-output --size 1080x570`, runs `test-window`
-clients against it, drives the control socket, and asserts status, screenshots
-(pixels), icon fallback/real icon, close, selection, Enter, touch swipe and
-clock updates. Screenshots go to `tests/out/` and are uploaded by CI.
+`tests/run-tests.sh host output/host/lws/bin/lws` runs the suite on the host
+package. `tests/run-tests.sh qemu extracted/lws/bin/lws` runs the same suite on
+the ARM64 package with `qemu-aarch64-static`, using `LWS_ANDROID_SYSROOT` (a
+minimal Android 10 bionic sysroot with `linker64`, `libc.so`, `libm.so`,
+`libdl.so`) and `--no-output --size 1080x570`. `test-window` clients connect
+over the Wayland socket; the suite drives the control socket and asserts
+status, screenshots (pixels), icon fallback/real icon, close, selection, Enter,
+touch swipe and clock updates. Screenshots go to `tests/out/` and are uploaded
+by CI.
+
+Android default output (SurfaceFlinger/libgui) is not available in CI; CI
+verifies the ABI symbol set statically against Android 10 VNDK v29 libgui.so
+and runs the same package headless under the Android 10 bionic linker/libc.

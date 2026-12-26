@@ -1,7 +1,11 @@
-/* Lws entry point: command line, headless startup, and the Android handoff.
+/* Lws entry point: command line, headless startup, and the Android display.
  * Copyright (C) 2026 KDJCPM and contributors
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "lws.h"
+
+#ifdef __ANDROID__
+#include "android_display.h"
+#endif
 
 #include <errno.h>
 #include <getopt.h>
@@ -16,11 +20,13 @@ static void usage(FILE *to) {
       to,
       "Lws " LWS_VERSION " - a standalone Wayland compositor for Android 10 ARM64\n"
       "\n"
-      "Usage: lws [options]\n"
+      "Usage: bin/lws [options]\n"
       "\n"
-      "With no --no-output, lws takes over the Android panel through its own\n"
-      "SurfaceFlinger layer (root is required, and Android's UI can keep running\n"
-      "underneath). --no-output composes into memory with no display at all.\n"
+      "Run it from the extracted package so lib/ sits next to bin/ (the binary\n"
+      "has RUNPATH $ORIGIN/../lib). With no --no-output, lws creates a fullscreen\n"
+      "SurfaceFlinger layer directly from C through libgui.so (root is required;\n"
+      "Android's UI can keep running underneath). --no-output composes into\n"
+      "memory with no display, no root and no Android libraries needed at all.\n"
       "\n"
       "Window model:\n"
       "  Every xdg_toplevel is fullscreen and undecorated. Opening a window\n"
@@ -51,9 +57,9 @@ static void usage(FILE *to) {
       "  -V, --version            Show the version\n"
       "\n"
       "Examples:\n"
-      "  lws --no-output --size 1080x570 --control /tmp/lws.ctl\n"
-      "  lws --no-output --screenshot /tmp/shot.png --exit-after 3\n"
-      "  lws                                  # on a rooted Android 10 phone\n"
+      "  bin/lws --no-output --size 1080x570 --control /tmp/lws.ctl\n"
+      "  bin/lws --no-output --screenshot /tmp/shot.png --exit-after 3\n"
+      "  bin/lws                                  # on a rooted Android 10 phone\n"
       "  XDG_RUNTIME_DIR=/data/local/lws WAYLAND_DISPLAY=wayland-0 foot\n"
       "\n"
       "Clients connect to $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY. On Android the\n"
@@ -260,7 +266,9 @@ static int parse_cli(int argc, char **argv, struct cli *cli) {
   return 0;
 }
 
-static int run_headless(struct lws_config *config) {
+/* Start one compositor instance on a prepared output (or headless). */
+static int run_compositor(struct lws_config *config, void *native_window,
+                          const char *mode) {
   if (!config->width && !config->height) {
     config->width = 1080;
     config->height = 570;
@@ -268,8 +276,16 @@ static int run_headless(struct lws_config *config) {
   if (!config->socket_name || !*config->socket_name)
     config->socket_name = "wayland-0";
 
+  /* The Android default output falls back to /data/local/lws; headless uses
+   * $XDG_RUNTIME_DIR or /tmp/lws-UID through lws_make_runtime_dir(). */
+  const char *runtime_pref = config->runtime_dir;
+  if ((!runtime_pref || !*runtime_pref) && !config->no_output) {
+    runtime_pref = getenv("XDG_RUNTIME_DIR");
+    if (!runtime_pref || !*runtime_pref)
+      runtime_pref = "/data/local/lws";
+  }
   char *runtime = NULL;
-  if (lws_make_runtime_dir(config->runtime_dir, &runtime) < 0)
+  if (lws_make_runtime_dir(runtime_pref, &runtime) < 0)
     return 1;
 
   char *socket_path = NULL;
@@ -306,6 +322,7 @@ static int run_headless(struct lws_config *config) {
 
   struct lws_platform platform;
   memset(&platform, 0, sizeof(platform));
+  platform.native_window = native_window;
   platform.listen_fd = listen_fd;
   platform.control_fd = control_fd;
   platform.input_count = input_count < 0 ? 0 : input_count;
@@ -330,7 +347,7 @@ static int run_headless(struct lws_config *config) {
     return 1;
   }
 
-  printf("Lws " LWS_VERSION " headless %dx%d\n", config->width,
+  printf("Lws " LWS_VERSION " %s %dx%d\n", mode, config->width,
          config->height);
   printf("Wayland socket: %s\n", socket_path);
   if (control_path)
@@ -361,24 +378,35 @@ int main(int argc, char **argv) {
     return 2;
 
   struct lws_config *config = &cli.config;
-  if (!config->grab_set) {
-#ifdef LWS_ANDROID
-    config->grab = !config->no_output;
-#else
-    config->grab = false;
-#endif
+
+  if (config->no_output) {
+    config->grab = config->grab_set ? config->grab : false;
+    return run_compositor(config, NULL, "headless");
   }
 
-  if (config->no_output)
-    return run_headless(config);
+#ifdef __ANDROID__
+  struct lws_android_display display;
+  memset(&display, 0, sizeof(display));
+  if (!lws_android_display_open(&display, config->width, config->height,
+                                config->verbose)) {
+    fprintf(stderr,
+            "lws: cannot create the Android SurfaceFlinger layer. Run as root\n"
+            "on Android 10 ARM64 from the extracted package, or use\n"
+            "--no-output for headless composition.\n");
+    return 1;
+  }
+  config->width = display.width;
+  config->height = display.height;
+  config->grab = config->grab_set ? config->grab : true;
 
-#ifdef LWS_ANDROID
-  return lws_android_launcher(config);
+  const int code = run_compositor(config, &display, "android");
+  lws_android_display_close(&display);
+  return code;
 #else
   fprintf(stderr,
-          "lws: this build has no display backend. Build the Android 10 ARM64\n"
-          "target for the SurfaceFlinger output, or pass --no-output for\n"
-          "headless composition.\n");
+          "lws: this build has no Android display backend (it is the host test\n"
+          "build). Build the Android 10 ARM64 package with 'make android', or\n"
+          "pass --no-output for headless composition.\n");
   return 2;
 #endif
 }

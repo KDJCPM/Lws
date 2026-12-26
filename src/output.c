@@ -8,7 +8,7 @@
 #include <string.h>
 
 #ifdef __ANDROID__
-#include <android/native_window.h>
+#include "android_display.h"
 #endif
 
 #define LWS_MAX_OUTPUT_PIXELS (8192LL * 8192LL)
@@ -46,15 +46,12 @@ bool lws_output_init(struct lws *lws, void *native_window) {
 
 #ifdef __ANDROID__
   if (native_window) {
+    const struct lws_android_display *display = native_window;
     out->native_window = native_window;
     out->android = true;
     if (width <= 0 || height <= 0) {
-      const int nw = ANativeWindow_getWidth((ANativeWindow *)native_window);
-      const int nh = ANativeWindow_getHeight((ANativeWindow *)native_window);
-      if (nw > 0 && nh > 0) {
-        width = nw;
-        height = nh;
-      }
+      width = display->width;
+      height = display->height;
     }
     if (width <= 0 || height <= 0) {
       width = 1080;
@@ -75,21 +72,9 @@ bool lws_output_init(struct lws *lws, void *native_window) {
     return false;
   }
 
-#ifdef __ANDROID__
-  if (out->android && out->native_window) {
-    /* The helper layer is created RGBA_8888; make the buffer geometry match
-     * the composition size so the lock below has the dimensions we expect. */
-    if (ANativeWindow_setBuffersGeometry((ANativeWindow *)out->native_window,
-                                         out->width, out->height,
-                                         WINDOW_FORMAT_RGBA_8888) != 0) {
-      lws_log(lws,
-              "output: ANativeWindow_setBuffersGeometry(%dx%d) failed; "
-              "continuing with the surface's current geometry",
-              out->width, out->height);
-    }
-  }
-#endif
-
+  /* On Android the layer was created with the composition size and
+   * RGBA_8888 already; do not call ANativeWindow_setBuffersGeometry here,
+   * which is known to upset some vendor window implementations. */
   return true;
 }
 
@@ -102,38 +87,9 @@ bool lws_output_present(struct lws *lws) {
 
 #ifdef __ANDROID__
   if (out->android && out->native_window) {
-    ANativeWindow *window = (ANativeWindow *)out->native_window;
-    ANativeWindow_Buffer buffer;
-    memset(&buffer, 0, sizeof(buffer));
-    if (ANativeWindow_lock(window, &buffer, NULL) != 0) {
-      lws_log(lws, "output: ANativeWindow_lock failed");
-      return false;
-    }
-
-    if (buffer.bits && buffer.width > 0 && buffer.height > 0 &&
-        buffer.stride >= buffer.width) {
-      int copy_w = out->width < buffer.width ? out->width : buffer.width;
-      int copy_h = out->height < buffer.height ? out->height : buffer.height;
-      if (copy_w > buffer.stride)
-        copy_w = buffer.stride;
-      if (copy_w < 0)
-        copy_w = 0;
-      if (copy_h < 0)
-        copy_h = 0;
-      for (int y = 0; y < copy_h; y++) {
-        uint32_t *dst = (uint32_t *)buffer.bits +
-                        (size_t)y * (size_t)buffer.stride;
-        const uint32_t *src =
-            out->pixels + (size_t)y * (size_t)out->stride;
-        memcpy(dst, src, (size_t)copy_w * sizeof(uint32_t));
-      }
-    }
-
-    if (ANativeWindow_unlockAndPost(window) != 0) {
-      lws_log(lws, "output: ANativeWindow_unlockAndPost failed");
-      return false;
-    }
-    return true;
+    return lws_android_display_present(
+        (struct lws_android_display *)out->native_window, out->pixels,
+        out->width, out->height, out->stride);
   }
 #endif
 
@@ -146,7 +102,7 @@ void lws_output_destroy(struct lws *lws) {
     return;
   struct lws_output *out = &lws->output;
   free(out->pixels);
-  /* native_window is borrowed from android.c, which releases it after
-   * lws_destroy(). Never release it here. */
+  /* native_window is borrowed from main.c's lws_android_display; it is closed
+   * after lws_destroy(). Never release it here. */
   memset(out, 0, sizeof(*out));
 }

@@ -2,7 +2,8 @@
 """Lws integration test suite (launched by tests/run-tests.sh).
 
 Three compositor instances are exercised against the real binary (host build
-or the static ARM64 artifact under qemu-aarch64-static):
+or the ARM64 package binary under qemu-aarch64-static + an Android 10 bionic
+sysroot):
 
   main   1080x570  T1 empty overview, T2 MRU/arrows/Enter/Esc, T4 close x and
                    the 500 ms fallback, T6 clock update, T7 exit screenshot
@@ -452,7 +453,12 @@ class TestContext:
 
     def lws_prefix(self) -> list[str]:
         if self.mode == "qemu":
-            return [self.qemu, str(self.lws_bin)]
+            prefix = [self.qemu]
+            sysroot = os.environ.get("LWS_ANDROID_SYSROOT")
+            if sysroot:
+                prefix += ["-L", sysroot]
+            prefix.append(str(self.lws_bin))
+            return prefix
         return [str(self.lws_bin)]
 
 
