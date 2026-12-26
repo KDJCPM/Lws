@@ -340,6 +340,8 @@ bool lws_capture_screenshot(struct lws *lws, const char *path) {
 static void lws_destroy_common(struct lws *lws, bool destroy_seat) {
   if (!lws)
     return;
+  lws->quitting = true;
+  lws->running = false;
   struct wl_display *display = lws->display;
 
   if (display) {

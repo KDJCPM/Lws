@@ -22,7 +22,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -41,7 +40,6 @@ from control import (
     RULE,
     ControlClient,
     ControlError,
-    ImageCheckError,
     cell_accent_box,
     cell_close_box,
     cell_fill_point,
@@ -1259,7 +1257,7 @@ def run_main_group(ctx: TestContext, r: Runner) -> None:
         inst.start()
         test_t1_empty(inst, r)
         foot, hmcl, yuanshen = test_t2_mru(inst, r)
-        stubborn = test_t4_close(inst, r, foot, hmcl, yuanshen)
+        test_t4_close(inst, r, foot, hmcl, yuanshen)
         test_t6_clock(inst, r)
         test_t7_exit(inst, r)
     except Exception as exc:  # noqa: BLE001 - keep independent groups running

@@ -57,6 +57,19 @@ jobs:
     - name: Build single executable
       run: make -j"$(nproc)" android
 
+    - name: Diagnose libffi on failure
+      if: failure()
+      run: |
+        echo "=== build dirs ==="
+        ls -la build/ 2>&1 || true
+        echo "=== libffi android include ==="
+        ls -la build/libffi-android64/include 2>&1 || true
+        find build/libffi-android64 -maxdepth 4 \( -name 'ffi.h' -o -name 'ffitarget.h' -o -name 'libffi.a' \) 2>&1 | head -30 || true
+        echo "=== configure log tail ==="
+        tail -40 build/libffi-android64/configure.log 2>&1 || true
+        echo "=== make log tail ==="
+        tail -40 build/libffi-android64/make.log 2>&1 || true
+
     - name: Verify artifact format
       run: |
         set -e

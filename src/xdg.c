@@ -304,7 +304,7 @@ static void icon_add_buffer(struct wl_client *client,
     entry = calloc(1, sizeof(*entry));
     if (!entry) {
       free(pixels);
-      wl_client_post_no_memory(resource);
+      wl_resource_post_no_memory(resource);
       return;
     }
     entry->width = width;
