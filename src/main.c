@@ -365,7 +365,7 @@ static int run_compositor(struct lws_config *config, void *native_window,
   return code;
 }
 
-int main(int argc, char **argv) {
+int lws_main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IOLBF, 0);
   signal(SIGPIPE, SIG_IGN);
 
