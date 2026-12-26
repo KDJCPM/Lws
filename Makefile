@@ -133,7 +133,9 @@ $(BUILD)/libffi-$(1)/.stamp:
 	cp "$$$$ffi_inc/ffi.h" "$$$$ffi_inc/ffitarget.h" $(BUILD)/libffi-$(1)/include/; \
 	ffi_so=$$$$(find $(BUILD)/libffi-$(1) -path '*/.libs/libffi.so*' -print); \
 	[ -n "$$$$ffi_so" ] || { echo "libffi: no shared library under $(BUILD)/libffi-$(1)"; exit 1; }; \
+	echo "libffi shared files: $$$$ffi_so"; \
 	for f in $$$$ffi_so; do cp -a "$$$$f" $(BUILD)/$(1)/lib/; done; \
+	ls -la $(BUILD)/$(1)/lib; \
 	touch $$@
 endef
 $(eval $(call build_libffi,android64,--host=aarch64-linux-android,$(ANDROID_CC),$(ANDROID_AR),$(ANDROID_RANLIB)))
@@ -200,7 +202,7 @@ $(eval $(call platform_build,host,$(HOST_CC),$(HOST_STRIP),))
 
 # ---- Android package: bin/ + lib/ with RUNPATH $ORIGIN/../lib ---------------
 
-$(ANDROID_PKG)/.stamp: $(EXE_android64) $(SO_LIBLWS_android64) $(SO_WL_android64) | $(BUILD)/libffi-android64/.stamp
+$(BUILD)/android64/package.stamp: $(EXE_android64) $(SO_LIBLWS_android64) $(SO_WL_android64) | $(BUILD)/libffi-android64/.stamp
 	rm -rf $(ANDROID_PKG)
 	mkdir -p $(ANDROID_PKG)/bin $(ANDROID_PKG)/lib
 	cp $(EXE_android64) $(ANDROID_PKG)/bin/lws
@@ -210,7 +212,7 @@ $(ANDROID_PKG)/.stamp: $(EXE_android64) $(SO_LIBLWS_android64) $(SO_WL_android64
 	$(ANDROID_STRIP) --strip-unneeded $(ANDROID_PKG)/lib/liblws.so $(ANDROID_PKG)/lib/libwayland-server.so
 	touch $@
 
-$(ANDROID_TAR): $(ANDROID_PKG)/.stamp
+$(ANDROID_TAR): $(BUILD)/android64/package.stamp
 	mkdir -p $(DIST)
 	tar -C $(OUT) -czf $@ lws
 
@@ -220,7 +222,7 @@ android: $(ANDROID_TAR)
 
 # ---- host package (CI tests only) ------------------------------------------
 
-$(HOST_PKG)/.stamp: $(EXE_host) $(SO_LIBLWS_host) $(SO_WL_host) | $(BUILD)/libffi-host/.stamp
+$(BUILD)/host/package.stamp: $(EXE_host) $(SO_LIBLWS_host) $(SO_WL_host) | $(BUILD)/libffi-host/.stamp
 	rm -rf $(HOST_PKG)
 	mkdir -p $(HOST_PKG)/bin $(HOST_PKG)/lib
 	cp $(EXE_host) $(HOST_PKG)/bin/lws
@@ -237,7 +239,7 @@ $(OUT)/host/test-window: tests/test_window.c \
 		$(GEN_CLIENT)/xdg-toplevel-icon-v1-client-protocol.c \
 		-lwayland-client $(LIBS_COMMON) -o $@
 
-host: $(HOST_PKG)/.stamp $(OUT)/host/test-window
+host: $(BUILD)/host/package.stamp $(OUT)/host/test-window
 test-client: $(OUT)/host/test-window
 
 check: host

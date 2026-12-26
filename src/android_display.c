@@ -110,7 +110,6 @@ _Static_assert(sizeof(void (*)(void)) == sizeof(void *),
 
 #define LWS_ANDROID_WM_PATH "/system/bin/wm"
 #define LWS_ANDROID_WM_TIMEOUT_MS 3000
-#define LWS_ANDROID_BINDER_DEVICE "/dev/binder"
 #define LWS_ANDROID_WAKE_LOCK_PATH "/sys/power/wake_lock"
 #define LWS_ANDROID_WAKE_UNLOCK_PATH "/sys/power/wake_unlock"
 #define LWS_ANDROID_WAKE_LOCK_NAME "lws"
@@ -939,14 +938,28 @@ static bool surfaceflinger_service_available(struct lws_android_impl *impl) {
   return true;
 }
 
-static bool binder_device_accessible(char *error, size_t error_size) {
-  const int fd = open(LWS_ANDROID_BINDER_DEVICE, O_RDWR | O_CLOEXEC);
-  if (fd >= 0) {
-    close(fd);
-    return true;
+/* Probes the binder device that libbinder's ProcessState::self() is expected
+ * to open.  Android 10 ProcessState hardcodes "/dev/binder" (kDefaultDriver)
+ * and LOG_ALWAYS_FATAL()s if it cannot be opened, so a warning here gives the
+ * user a clear hint before libbinder aborts.  A ROM that uses binderfs (or a
+ * different path) may still work, so this probe is only advisory and never
+ * fails open() by itself. */
+static bool binder_device_accessible(bool verbose) {
+  static const char *const kDevices[] = {
+      "/dev/binder",
+      "/dev/binderfs/binder",
+      NULL,
+  };
+  for (size_t i = 0; kDevices[i] != NULL; i++) {
+    const int fd = open(kDevices[i], O_RDWR | O_CLOEXEC);
+    if (fd >= 0) {
+      close(fd);
+      log_verbose(verbose, "binder: %s is accessible", kDevices[i]);
+      return true;
+    }
+    log_verbose(verbose, "binder: cannot open %s: %s", kDevices[i],
+                strerror(errno));
   }
-  snprintf(error, error_size, "cannot open %s: %s", LWS_ANDROID_BINDER_DEVICE,
-           strerror(errno));
   return false;
 }
 
@@ -1021,11 +1034,10 @@ bool lws_android_display_open(struct lws_android_display *display, int width,
     return false;
   }
 
-  char binder_error[256] = "";
-  if (!binder_device_accessible(binder_error, sizeof(binder_error))) {
-    log_error("%s. The binder driver must be accessible from this process; "
-              "run lws as root on Android 10.", binder_error);
-    return false;
+  if (!binder_device_accessible(verbose)) {
+    log_error("warning: cannot open /dev/binder or /dev/binderfs/binder; "
+              "libbinder's ProcessState may abort when it opens its binder "
+              "driver. Continuing anyway.");
   }
 
   if (width <= 0 || height <= 0) {
