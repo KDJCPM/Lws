@@ -25,7 +25,9 @@
 
 #define _GNU_SOURCE
 
-#include "../config.h"
+/* Lws vendors the server sources next to config.h; upstream keeps config.h in
+ * the build root and includes it as ../config.h. */
+#include "config.h"
 
 #include <sys/types.h>
 #include <sys/socket.h>
