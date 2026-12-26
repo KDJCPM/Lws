@@ -101,6 +101,9 @@ $(GEN_CLIENT)/xdg-toplevel-icon-v1-client-protocol.c: protocols/xdg-toplevel-ico
 # Wayland's connection code uses libffi closures. The host test build uses the
 # system libffi; the phone builds compile it from the vendored tarball.
 
+# libffi's multilib layout puts the generated headers and libffi.a under a
+# host triplet subdirectory, e.g. aarch64-unknown-linux-android/. Find them and
+# copy them to a stable path: include/ + libffi.a in the build directory.
 define build_libffi
 $(BUILD)/libffi-$(1)/.stamp:
 	rm -rf $(BUILD)/libffi-$(1)
@@ -110,9 +113,15 @@ $(BUILD)/libffi-$(1)/.stamp:
 		--disable-multi-os-directory CC="$(3)" AR="$(4)" \
 		RANLIB="$(5)" CFLAGS="-O2 -fPIC" >configure.log 2>&1 || \
 		{ tail -40 configure.log; false; }
-	$(MAKE) -C $(BUILD)/libffi-$(1) -j$(NPROC) libffi.la >make.log 2>&1 || \
+	$(MAKE) -C $(BUILD)/libffi-$(1) -j$(NPROC) libffi.la >$(BUILD)/libffi-$(1)/make.log 2>&1 || \
 		{ tail -40 $(BUILD)/libffi-$(1)/make.log; false; }
-	touch $$@
+	ffi_inc=$$(dirname $$(find $(BUILD)/libffi-$(1) -name ffi.h | head -n 1)); \
+	[ -n "$$ffi_inc" ] || { echo "libffi: no ffi.h under $(BUILD)/libffi-$(1)"; exit 1; }; \
+	cp "$$ffi_inc/ffi.h" "$$ffi_inc/ffitarget.h" $(BUILD)/libffi-$(1)/include/; \
+	ffi_lib=$$(find $(BUILD)/libffi-$(1) -name libffi.a | head -n 1); \
+	[ -n "$$ffi_lib" ] || { echo "libffi: no libffi.a under $(BUILD)/libffi-$(1)"; exit 1; }; \
+	cp "$$ffi_lib" $(BUILD)/libffi-$(1)/libffi.a; \
+	touch $@
 endef
 $(eval $(call build_libffi,android64,aarch64-linux-android,$(ANDROID_CC),$(ANDROID_AR),$(ANDROID_RANLIB)))
 $(eval $(call build_libffi,static64,aarch64-linux-musl,$(MUSL_CC),$(MUSL_AR),$(MUSL_RANLIB)))
@@ -154,7 +163,7 @@ $(OUT)/android64/liblws.so: $(addprefix $(BUILD)/android64/our/,$(patsubst %.c,%
 		$(addprefix $(BUILD)/android64/wl/,$(patsubst %.c,%.o,$(WAYLAND_SRCS))) \
 		$(addprefix $(BUILD)/android64/gen/,$(addsuffix .o,$(PROTO_NAMES))) | $(OUT) $(BUILD)/libffi-android64/.stamp
 	@mkdir -p $(dir $@)
-	$(ANDROID_CC) -O2 -shared $^ $(BUILD)/libffi-android64/.libs/libffi.a \
+	$(ANDROID_CC) -O2 -shared $^ $(BUILD)/libffi-android64/libffi.a \
 		-landroid -lnativewindow -llog $(LIBS_COMMON) -Wl,--no-undefined -o $@
 	$(ANDROID_STRIP) --strip-unneeded $@
 
@@ -171,7 +180,7 @@ $(BUILD)/static64/our/src/payload.o: src/payload.c $(OUT)/lws.jar $(OUT)/android
 $(OUT)/lws: $(addprefix $(BUILD)/static64/our/,$(patsubst %.c,%.o,$(STATIC_SRCS))) \
 		$(addprefix $(BUILD)/static64/wl/,$(patsubst %.c,%.o,$(WAYLAND_SRCS))) \
 		$(addprefix $(BUILD)/static64/gen/,$(addsuffix .o,$(PROTO_NAMES))) | $(OUT) $(BUILD)/libffi-static64/.stamp
-	$(MUSL_CC) -O2 -static $^ $(BUILD)/libffi-static64/.libs/libffi.a \
+	$(MUSL_CC) -O2 -static $^ $(BUILD)/libffi-static64/libffi.a \
 		$(LIBS_COMMON) -o $@
 	$(MUSL_STRIP) --strip-all $@ || true
 	@echo "Built $$(ls -lh $@ | awk '{print $$5}') $@"
