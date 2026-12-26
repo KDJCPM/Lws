@@ -127,8 +127,11 @@ jobs:
         name: lws-android10-arm64
         path: artifact
 
-    - name: Build the Wayland test client (host)
-      run: make test-client
+    - name: Build the host test binaries and Wayland test client
+      run: make host
+
+    - name: Run tests on the host build too
+      run: tests/run-tests.sh host output/host/lws
 
     - name: Run tests against the ARM64 executable
       run: |

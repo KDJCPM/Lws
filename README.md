@@ -14,6 +14,10 @@ Magisk 模块或配套 App，也不需要 Zygone 的任何可执行文件。和 
 
 ![最近任务界面](docs/screenshot.png)
 
+| 无图标窗口（首字母回退） | `xdg_toplevel_icon_v1` 真实图标 | 滚动与选中 |
+|---|---|---|
+| ![无图标](docs/screenshot.png) | ![真实图标](docs/screenshot-icons.png) | ![滚动](docs/screenshot-scroll.png) |
+
 ## 特性
 
 - **单文件**：`lws` 是静态链接的 Android 10（API 29）ARM64 可执行文件。默认输出
@@ -124,7 +128,7 @@ lws --no-output --record /tmp/frames --record-fps 30
 
 - 在普通 Linux（包括 x86-64 主机）上配合 qemu 运行 ARM64 产物做 CI 测试；
 - 通过 control socket 注入按键、鼠标、触摸，抓取任意时刻的 PNG；
-- 通过 `--record` 得到 `frame-000001.png`、`frame-000002.png` … 序列，再用
+- 通过 `--record` 得到 `frame-000000.png`、`frame-000001.png` … 序列，再用
   ffmpeg 合成视频；
 - 不打开 `/dev/input`（除非 `--evdev` 或可访问设备；无头默认不 grab）。
 
@@ -239,7 +243,8 @@ python3 tools/gen_cjk_initial.py /path/to/Unihan_Readings.txt src/cjk_initial.h
 ```
 
 `make host` / `make check` 仅用于 CI 中的主机测试（x86-64），不会产出 Android
-发布物；用户要求的 Android 10 ARM64 程序只由 `make android` 生成。
+发布物；用户要求的 Android 10 ARM64 程序只由 `make android` 生成。CI 的测试
+job 会先对主机构建跑一遍完整测试，再对下载到的 ARM64 产物用 qemu 跑同一套测试。
 
 ## 架构
 
@@ -276,9 +281,11 @@ Lws 不复用 Zygone 的 daemon/模块/APK 逻辑，只沿用了其单文件打�
 ### 不实现 / 已知限制
 
 - 单个 output、单个可见窗口；不支持窗口移动、缩放、平铺、多显示器。
-- 不实现 `xdg_popup`（菜单/提示框）与 `wl_subsurface`；不实现 `linux-dmabuf`。
-  客户端只能使用 `wl_shm` 软件缓冲（Wayland 协议要求客户端在 dmabuf 不可用时回退
-  到 shm）。这适合终端、编辑器、轻度桌面应用；视频/游戏类 GPU 客户端性能有限。
+- 不实现真正的 `xdg_popup`（菜单/提示框）与 `wl_subsurface`；不实现
+  `linux-dmabuf`。`xdg_popup` 只创建一个立即 `popup_done` 的占位对象，避免客户端
+  挂起，但菜单不会显示。客户端只能使用 `wl_shm` 软件缓冲（Wayland 协议要求客户端
+  在 dmabuf 不可用时回退到 shm）。这适合终端、编辑器、轻度桌面应用；视频/游戏类
+  GPU 客户端性能有限。
 - 不实现剪贴板（`wl_data_device`）、输入法、layer-shell、Xwayland 集成。
 - Android 输出使用面板自然方向，不跟随系统旋转；横屏使用建议用 `--size` 调整或
   在无头模式渲染。全屏应用的输入映射为 output 像素坐标。
@@ -294,7 +301,8 @@ Lws 不复用 Zygone 的 daemon/模块/APK 逻辑，只沿用了其单文件打�
 
 ## 测试
 
-CI 的 `test` job 针对真正的 `output/lws`（ARM64，qemu）运行：
+CI 的 `test` job 先对主机构建运行测试，再针对真正的 `output/lws`（ARM64，qemu）
+运行同一套测试（当前 569 项检查全部通过，见 [验证记录](docs/VERIFICATION.md)）：
 
 - 空任务最近任务截图（背景、网格线、边框、时钟/日期墨水、布局尺寸）；
 - 3 个无图标窗口：MRU 顺序、字母回退颜色（F/H/Y）、标题、选中框、旧窗口最小化；
