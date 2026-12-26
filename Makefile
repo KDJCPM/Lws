@@ -115,13 +115,13 @@ $(BUILD)/libffi-$(1)/.stamp:
 		{ tail -40 configure.log; false; }
 	$(MAKE) -C $(BUILD)/libffi-$(1) -j$(NPROC) libffi.la >$(BUILD)/libffi-$(1)/make.log 2>&1 || \
 		{ tail -40 $(BUILD)/libffi-$(1)/make.log; false; }
-	ffi_inc=$$(dirname $$(find $(BUILD)/libffi-$(1) -name ffi.h | head -n 1)); \
-	[ -n "$$ffi_inc" ] || { echo "libffi: no ffi.h under $(BUILD)/libffi-$(1)"; exit 1; }; \
-	cp "$$ffi_inc/ffi.h" "$$ffi_inc/ffitarget.h" $(BUILD)/libffi-$(1)/include/; \
-	ffi_lib=$$(find $(BUILD)/libffi-$(1) -name libffi.a | head -n 1); \
-	[ -n "$$ffi_lib" ] || { echo "libffi: no libffi.a under $(BUILD)/libffi-$(1)"; exit 1; }; \
-	cp "$$ffi_lib" $(BUILD)/libffi-$(1)/libffi.a; \
-	touch $@
+	ffi_inc=$$$$(dirname $$$$(find $(BUILD)/libffi-$(1) -name ffi.h | head -n 1)); \
+	[ -n "$$$$ffi_inc" ] || { echo "libffi: no ffi.h under $(BUILD)/libffi-$(1)"; exit 1; }; \
+	cp "$$$$ffi_inc/ffi.h" "$$$$ffi_inc/ffitarget.h" $(BUILD)/libffi-$(1)/include/; \
+	ffi_lib=$$$$(find $(BUILD)/libffi-$(1) -name libffi.a | head -n 1); \
+	[ -n "$$$$ffi_lib" ] || { echo "libffi: no libffi.a under $(BUILD)/libffi-$(1)"; exit 1; }; \
+	cp "$$$$ffi_lib" $(BUILD)/libffi-$(1)/libffi.a; \
+	touch $$@
 endef
 $(eval $(call build_libffi,android64,aarch64-linux-android,$(ANDROID_CC),$(ANDROID_AR),$(ANDROID_RANLIB)))
 $(eval $(call build_libffi,static64,aarch64-linux-musl,$(MUSL_CC),$(MUSL_AR),$(MUSL_RANLIB)))
