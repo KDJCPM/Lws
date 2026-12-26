@@ -14,13 +14,14 @@ build-tools 36.0.0、NDK 27.2.12479018）、JDK 21、musl ARM64 交叉工具链�
 - 构建完成后工作流检查 `file output/lws` 为 `ELF 64-bit LSB ... ARM aarch64,
   statically linked`，计算 `SHA256SUMS`，并上传 artifact
   `lws-android10-arm64`。
-- 当前发布：[v0.1.0](https://github.com/KDJCPM/Lws/releases/tag/v0.1.0)，由 tag
+- 当前发布：[v0.1.1](https://github.com/KDJCPM/Lws/releases/tag/v0.1.1)，由 tag
   构建运行
-  [run 51957982861](https://github.com/KDJCPM/Lws/actions/runs/51957982861)
-  （提交 `a18cca5ea5fb`）产出；同一运行里的 host 与 qemu 测试均通过。
+  [run 51960577237](https://github.com/KDJCPM/Lws/actions/runs/51960577237)
+  （提交 `caa991dfc384`）产出；同一运行里的 host 与 qemu 测试均通过，release job
+  发布了 `lws`、`SHA256SUMS` 与 `CHANGELOG.md`。
 - 发布产物约 20 MB（`lws` 单个文件），其 SHA-256 为
-  `7b96d8a3432dc2599237a5c8ef91689be70c6e78027cd453fd15d33d69751b84`，
-  与 Release 附带的 `SHA256SUMS` 一致。可下载后执行：
+  `464d7aa210e691fb4470f7e225580abfcc791d0e7f48406fbd289fe3e454e05b`，
+  与 Release 附带的 `SHA256SUMS` 一致（下载后校验为 `lws: OK`）。可下载后执行：
 
   ```sh
   sha256sum -c SHA256SUMS
@@ -59,10 +60,11 @@ build-tools 36.0.0、NDK 27.2.12479018）、JDK 21、musl ARM64 交叉工具链�
   图标与首字母回退。
 - [`screenshot-scroll.png`](screenshot-scroll.png)：1080×300 下选中第二行并自动滚动。
 
-另外在本地用下载到的同一次构建产物（`qemu-aarch64-static`，只运行不编译）做了
-手工检查：`--help`、`--version`、`--no-output` 启动、控制 socket 的
+另外在本地用下载到的发布产物（`qemu-aarch64-static`，只运行不编译）做了手工检查：
+`--help`、`--version`、`--no-output` 启动、控制 socket 的
 `status/list/key/screenshot/exit`、`SIGUSR1` 截图、`--record` PNG 序列
-（`frame-000000.png` 起）以及非 Android 环境下默认输出的错误提示，均符合预期。
+（`frame-000000.png` 起）、非 root 且未设置 `XDG_RUNTIME_DIR` 时回退到
+`/tmp/lws-UID`，以及非 Android 环境下默认输出的错误提示，均符合预期。
 
 ## 未能在本环境验证的部分
 
