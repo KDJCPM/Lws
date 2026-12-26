@@ -1,0 +1,10 @@
+/build/
+/output/
+/dist/
+/tests/out/
+/tests/__pycache__/
+__pycache__/
+*.pyc
+*.o
+*.d
+*.log

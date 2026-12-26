@@ -1,0 +1,153 @@
+# Lws design and module contracts
+
+Lws is one static Android 10 ARM64 executable (`output/lws`). It is a complete
+Wayland compositor: clients connect to its `wayland-0` socket and are shown
+fullscreen. It does not need Zygone's daemon, module, or app. The Android
+screen helper (a small Java class plus `liblws.so`) is packed inside the
+executable, like Zygone packs its screen payload.
+
+## Behaviour contract
+
+- One output, one active window. Every mapped `xdg_toplevel` is fullscreen,
+  undecorated, and covers the output. Clients are configured with the output
+  size and `xdg_toplevel` states `activated | fullscreen`.
+- Opening a new window minimizes the previously active one. Only the active
+  window is visible; all others are minimized.
+- `Ctrl+End` (raw evdev `KEY_LEFTCTRL`/`KEY_RIGHTCTRL` + `KEY_END`) enters
+  recent tasks immediately, with no animation. It does not reach a client.
+  `Esc` leaves without switching; `Ctrl+End` again leaves to the selected task.
+- Recent tasks: dark `#1a1a1a` background, header clock and date, 4-column
+  grid, 2 px `#b0b0b0` rules and border, per-cell circular icon + title + close
+  "x" at the top right. Exact geometry follows `a.svg` at 1080x570; other
+  output sizes scale with the width and fill the height with 3+ visible rows.
+- Icons come from `xdg_toplevel_icon_v1` pixel buffers (prefer shm buffers
+  nearest the target size). Without one, the icon is the initial letter on a
+  circle whose colour follows `A~Z颜色对照.txt`. Han titles use the pinyin
+  initial (`原神` -> Y, `紫薇` -> Z, `冰箱` -> B, etc., from `cjk_initial.h`).
+- Clock format `%H:%M:%S`, date `%Y-%m-%d`, both from `strftime(3)` and
+  updated once per second while recent tasks is shown.
+- Recent tasks input:
+  - Arrow keys move selection in the 4-column grid; Enter activates it.
+  - Left click / touch tap on a cell enters that window.
+  - Left click / touch tap on the cell's top-right "x" closes that window
+    (`xdg_toplevel.close`; a 500 ms fallback removes a client that ignores it).
+  - Touch drag vertically (or mouse wheel) scrolls the grid.
+  - Touch dragging is a scroll; a tap is a click. Mouse click acts on press.
+- `--no-output` skips Android entirely: pure headless composition at
+  `--size WxH` (default 1080x570), still serving Wayland, with screenshot and
+  record facilities. It must work under qemu-aarch64 without Android libraries.
+- Default output on Android: the launcher opens input devices, creates the
+  Wayland/control sockets, unpacks the payload, forks `app_process` as uid
+  1000/gid 1003 running `lws.Screen`, and waits. The screen helper creates a
+  fullscreen SurfaceControl layer and passes its `Surface` to JNI, where
+  `liblws.so` runs the compositor and presents pixels through
+  `ANativeWindow_lock`/`unlockAndPost`.
+- Only Android 10 (API 29) ARM64 is built. `make` produces `output/lws`;
+  there is no 32-bit, x86, APK, Magisk module, or Android 11+ artifact.
+
+## Module ownership
+
+| Area | Files | Owner |
+|---|---|---|
+| Shared interfaces, CLI, sockets, evdev/control input, docs, build/CI | `src/lws.h`, `src/render.h`, `src/main.c`, `src/util.c`, `src/input.c`, `Makefile`, `.github/`, `scripts/`, `README.md` | lead |
+| Wayland core, surface plumbing, windows/MRU, xdg-shell, icon, decoration, output | `src/compositor.c`, `src/surface.c`, `src/xdg.c`, `src/output.c` | core |
+| Seat, keyboard/pointer/touch forwarding, keymap, focus | `src/seat.c` | seat |
+| Recent-tasks state/render, text/fonts, icons, software cursor | `src/overview.c`, `src/render.c`, `src/text.c` | ui |
+| Android JNI/output, launcher, payload/probe, Java screen | `src/android.c`, `src/launcher.c`, `src/payload.c`, `src/probe.c`, `java/lws/Screen.java` | android |
+| Wayland test client and integration tests | `tests/test_window.c`, `tests/run-tests.sh` | test |
+
+Do not edit files outside your scope; ask the lead for header changes.
+
+## Wayland globals
+
+- `wl_compositor` v4: surfaces, regions (no-op semantics), frame callbacks,
+  shm buffers only. Advertise no dmabuf and no subsurfaces.
+- `wl_output` v4: geometry, mode (output size), scale 1, done, name/description.
+- `wl_seat` v5: keyboard, pointer, touch; XKB keymap (`src/us.xkb`), repeat
+  info 25/500. Key events are evdev codes + 8. Always advertise all three
+  capabilities.
+- `xdg_wm_base` v3: xdg_surface, xdg_toplevel (no popups; get_popup may create
+  a no-op object or return a protocol error, see xdg.c notes). Configure
+  every toplevel at output size with fullscreen/activated states.
+- `xdg_toplevel_icon_manager_v1`: preferred sizes 128 and 256 followed by
+  done; `add_buffer` accepts square wl_shm buffers only; copy the pixels and
+  choose the closest size at render time. `set_icon` is double buffered until
+  the next surface commit; reject mutations after assignment with `immutable`.
+- `zxdg_decoration_manager_v1`: server-side decorations; send
+  `configure(server_side)` and force server-side mode. No decorations are
+  drawn because windows are fullscreen.
+- `wl_shm` via `wl_display_init_shm()`; only ARGB8888/XRGB8888 are used.
+
+## Client buffer plumbing
+
+`wl_surface.attach` stores the buffer; `wl_surface.commit` copies a shm buffer
+to a private image (converted to RGBA memory order, premultiplied), sends
+`wl_buffer.release`, and applies xdg state (title, app_id, icon). The buffer
+is not retained. Frame callbacks stay pending while the surface is hidden;
+`lws_render_frame()` sends them when the surface is visible. Minimized clients
+therefore do not spin at 60 fps. The active client's image is scaled to fill
+the output; clients that honor the fullscreen configure match it 1:1.
+
+## Recent-tasks layout (1080x570 reference)
+
+- Background `#1a1a1a`; outer border 2 px `#b0b0b0`; header divider at y=150;
+  header height = round(150 * width/1080).
+- Four equal columns. Nominal row height = round(140 * width/1080). Visible
+  rows = max(1, floor((height - header)/nominal_row)); actual row height fills
+  the remaining height. 1080x570 gives 3 rows of 140 px.
+- Header: clock 56 px monospace bold, `#f0f0f0`, centred at x=540, baseline
+  105; date 18 px monospace, `#b0b0b0`, right edge x=690, baseline 130.
+- Each cell (270x140 at reference): circle centre (cell_x+135, cell_y+55),
+  radius 38; icon letter 28 px bold, `#222` (light `#e0e0e0` on dark K/X);
+  title 18 px Noto Sans SC `#e0e0e0` centred at cell centre, baseline
+  cell_y+115, ellipsized to fit; close "x" 20 px bold `#b0b0b0`, right edge
+  cell_x+258, baseline cell_y+22. Cell top-right 48x48 is the close hit box.
+- Content is clipped to the grid area; header and border stay fixed while the
+  grid scrolls. Selection is an inset accent frame (`#5dade2`) and a faint
+  light fill, so arrow-key selection is visible.
+- Cells are in MRU order. The active window is first. On entering recent tasks
+  the active window is selected and scroll is 0. New windows exit recent tasks.
+
+## Input routing
+
+- `lws_input_key`: tracks modifiers and keys_down. Ctrl+End (on initial press,
+  not repeat) toggles recent tasks. In recent tasks all keys go to
+  `lws_overview_key`; otherwise key events (evdev+8) go to the active client's
+  `wl_keyboard` resources.
+- Pointer: in recent tasks, motion/button/axis go to overview; otherwise to the
+  active client. `wl_pointer.set_cursor` is ignored; Lws draws its own arrow
+  after the first pointer event (unless `--no-cursor`).
+- Touch: in recent tasks, touches drive scrolling/taps; otherwise they are
+  forwarded to the active client. A touchscreen is not a pointer.
+
+## Control socket (automation and tests)
+
+`--control PATH` (or the launcher-created socket) accepts AF_UNIX stream
+connections with one command per line and replies one line starting `ok` or
+`err`. Commands:
+
+```
+status                         -> ok overview=0 active=0 selected=0 tasks=3 scroll=0
+list                           -> ok 3 foot|hmcl|原神
+key ctrl+end                   -> press+release of modifiers + key
+key left|right|up|down|enter|esc|a..z|0..9|tab|space|backspace|delete
+click X Y                      -> absolute pointer move + left click
+move X Y                       -> absolute pointer move
+scroll N                       -> wheel notches (positive down)
+touch down X Y | touch move X Y | touch up
+swipe X1 Y1 X2 Y2 [steps] [ms] -> touch drag
+screenshot PATH                -> write current frame as PNG
+exit                           -> stop compositor
+```
+
+`status` indices are positions in the MRU task list, `-1` when none. The test
+client and `tests/run-tests.sh` use these commands; the control socket is also
+useful for headless batch rendering.
+
+## Testing
+
+`tests/run-tests.sh qemu output/lws` launches the ARM64 binary under
+`qemu-aarch64-static` with `--no-output --size 1080x570`, runs `test-window`
+clients against it, drives the control socket, and asserts status, screenshots
+(pixels), icon fallback/real icon, close, selection, Enter, touch swipe and
+clock updates. Screenshots go to `tests/out/` and are uploaded by CI.

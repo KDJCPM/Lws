@@ -1,0 +1,338 @@
+/* Lws: a standalone Wayland compositor for Android 10 ARM64.
+ * Copyright (C) 2026 KDJCPM and contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef LWS_H
+#define LWS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <time.h>
+
+#include <wayland-server-core.h>
+#include <wayland-server-protocol.h>
+
+#include <xdg-decoration-unstable-v1-server-protocol.h>
+#include <xdg-shell-server-protocol.h>
+#include <xdg-toplevel-icon-v1-server-protocol.h>
+
+#define LWS_VERSION "0.1.0"
+#define LWS_MAX_INPUTS 24
+#define LWS_COLS 4
+
+struct lws;
+struct lws_toplevel;
+struct lws_surface;
+struct lws_icon;
+
+/* A run configuration. Strings point into argv or are constant. */
+struct lws_config {
+  bool no_output;             /* --no-output: headless composition */
+  int width, height;          /* 0: default (headless 1080x570, Android panel) */
+  const char *socket_name;    /* default wayland-0 */
+  const char *runtime_dir;    /* default $XDG_RUNTIME_DIR, /data/local/lws, or /tmp/lws-UID */
+  const char *socket_path;    /* resolved by main; optional for lws_create */
+  const char *control_path;   /* resolved by main; optional for lws_create */
+  const char *screenshot;     /* PNG written on exit and SIGUSR1 */
+  const char *record_dir;     /* PNG sequence directory (optional) */
+  int record_fps;             /* default 30 */
+  const char *control;        /* line-oriented automation socket (optional) */
+  const char *evdev[LWS_MAX_INPUTS];
+  int evdev_count;
+  bool grab;                  /* EVIOCGRAB touchscreen and safe keyboards/mice */
+  bool grab_set;              /* --grab or --no-grab was given */
+  int exit_after;             /* seconds; 0 = never */
+  bool verbose;
+  bool no_cursor;             /* do not draw the software pointer */
+};
+
+/* The scanout buffer. Pixels are RGBA in memory order (little-endian uint32
+ * 0xAABBGGRR), premultiplied, which is also Android's RGBA_8888 order. */
+struct lws_output {
+  int width, height, stride;
+  uint32_t *pixels;
+  void *native_window;        /* ANativeWindow* on Android, NULL headless */
+  bool android;
+};
+
+struct lws_platform {
+  void *native_window;        /* ANativeWindow* for the Android output */
+  int listen_fd;              /* bound Wayland listening socket */
+  int control_fd;             /* bound automation socket, or -1 */
+  int input_fds[LWS_MAX_INPUTS];
+  int input_count;
+};
+
+struct lws_icon_entry {
+  int width, height, scale;
+  uint32_t *pixels;           /* premultiplied RGBA in memory order */
+  struct wl_list link;
+};
+
+/* One xdg_toplevel_icon_v1 object. It is refcounted because a toplevel can
+ * keep the icon after the client destroys the protocol object, and because
+ * set_icon is double-buffered until the next wl_surface.commit. */
+struct lws_icon {
+  struct lws *lws;
+  struct wl_resource *resource;
+  struct wl_list entries;
+  char *name;
+  bool immutable;
+  bool resource_gone;
+  int refs;
+  struct wl_list link;        /* lws->icons */
+};
+
+struct lws_frame_callback {
+  struct wl_resource *resource;
+  struct wl_list link;
+};
+
+/* A wl_surface. A toplevel owns at most one; popups are not implemented. */
+struct lws_surface {
+  struct lws *lws;
+  struct wl_resource *resource;
+  struct lws_toplevel *toplevel;
+  struct wl_list link;        /* lws->surfaces */
+  struct wl_list callbacks;   /* pending wl_callback objects */
+
+  /* Double-buffered attach state. */
+  struct wl_resource *pending_buffer;
+  bool pending_attach;
+  uint32_t pending_transform;
+  bool pending_transform_set;
+  int pending_scale;
+  bool pending_scale_set;
+
+  /* The last committed picture, copied out of the client's shm buffer. */
+  uint32_t *image;
+  int image_w, image_h;
+  uint64_t image_serial;
+
+  int buffer_scale;
+  uint32_t buffer_transform;
+  bool destroyed;
+};
+
+/* A mapped xdg_toplevel. Lws keeps exactly one active (visible) window and
+ * every other mapped toplevel is minimized. The list is MRU order: the active
+ * window is at the head. */
+struct lws_toplevel {
+  struct lws *lws;
+  struct lws_surface *surface;
+  struct wl_resource *xdg_surface;
+  struct wl_resource *xdg_toplevel;
+  struct wl_resource *decoration;
+  struct wl_list link;        /* lws->toplevels, MRU order */
+
+  char *title;
+  char *app_id;
+  char *pending_title;
+  char *pending_app_id;
+  bool pending_title_set;
+  bool pending_app_id_set;
+
+  struct lws_icon *icon;          /* committed */
+  struct lws_icon *pending_icon;  /* set_icon, applied on commit */
+  bool pending_icon_set;
+
+  bool configured;            /* initial xdg_surface.configure was acked */
+  bool initial_configure_sent;
+  bool mapped;
+  bool closing;
+  bool dead;                  /* resources may outlive task removal */
+  struct wl_event_source *close_timer;
+  uint32_t configure_serial;
+};
+
+/* Computed recent-tasks layout for the current output size. */
+struct lws_layout {
+  int width, height;
+  double scale;
+  int header_h;
+  int cols;
+  int rows_visible;
+  double row_h;
+  double grid_h;
+  double close_box;           /* close hit target edge in pixels */
+};
+
+struct lws {
+  struct wl_display *display;
+  struct wl_event_loop *loop;
+  struct wl_event_source *idle_repaint;
+  struct wl_event_source *clock_timer;
+  struct wl_event_source *record_timer;
+  struct wl_event_source *exit_timer;
+  struct wl_event_source *signal_sources[4];
+
+  struct lws_config config;
+  struct lws_output output;
+  bool repaint_pending;
+  bool running;
+  bool quitting;
+  int exit_code;
+  uint64_t frames;
+
+  struct wl_list toplevels;   /* MRU, head is most recent */
+  struct wl_list surfaces;
+  struct wl_list icons;
+  struct lws_toplevel *active;   /* visible fullscreen window, or NULL */
+  bool overview;                 /* recent-tasks UI shown */
+  struct lws_toplevel *selected; /* selection while overview is shown */
+  double scroll;                 /* grid scroll in pixels */
+
+  /* Software pointer. */
+  double pointer_x, pointer_y;
+  bool pointer_visible;
+
+  /* Globals and resource lists. */
+  struct wl_global *wl_compositor;
+  struct wl_global *wl_output;
+  struct wl_global *wl_seat;
+  struct wl_global *xdg_wm_base;
+  struct wl_global *xdg_icon_manager;
+  struct wl_global *xdg_decoration_manager;
+
+  struct wl_list output_resources;
+  struct wl_list keyboard_resources;
+  struct wl_list pointer_resources;
+  struct wl_list touch_resources;
+  struct wl_list control_clients;
+
+  /* Seat state. */
+  bool ctrl_down, shift_down, alt_down, super_down, capslock;
+  uint32_t keys_down[32];       /* evdev codes, for keyboard enter */
+  struct wl_resource *keyboard_focus; /* focused wl_surface */
+  struct wl_resource *pointer_focus;
+  struct wl_resource *touch_focus;
+  int32_t touch_ids[16];
+  int touch_count;
+  bool pointer_button_down;
+
+  /* Automation control listener. */
+  struct wl_event_source *control_listener;
+  int control_listen_fd;
+
+  /* Recording/screenshot state. */
+  uint32_t record_index;
+  int record_fps;
+  char *record_dir;
+  char *screenshot_path;
+  char *runtime_dir;
+  char *socket_path;
+  char *control_path;
+
+  /* Private module state. */
+  void *input_state;
+  void *control_state;
+
+  /* Cached time for the recent-tasks header. */
+  char clock_text[16];
+  char date_text[16];
+  time_t clock_second;
+};
+
+/* --- compositor.c --- */
+struct lws *lws_create(const struct lws_config *config,
+                       const struct lws_platform *platform);
+int lws_run(struct lws *lws);
+void lws_destroy(struct lws *lws);
+void lws_schedule_repaint(struct lws *lws);
+void lws_repaint_now(struct lws *lws);
+void lws_request_exit(struct lws *lws, int code);
+const char *lws_socket_path(const struct lws *lws);
+struct lws_toplevel *lws_task_at(struct lws *lws, int index);
+int lws_task_count(struct lws *lws);
+int lws_task_index(struct lws *lws, struct lws_toplevel *t);
+void lws_activate_toplevel(struct lws *lws, struct lws_toplevel *t);
+void lws_close_toplevel(struct lws *lws, struct lws_toplevel *t, bool send_close);
+bool lws_capture_screenshot(struct lws *lws, const char *path);
+void lws_log(const struct lws *lws, const char *fmt, ...)
+    __attribute__((format(printf, 2, 3)));
+
+/* --- output.c --- */
+bool lws_output_init(struct lws *lws, void *native_window);
+bool lws_output_present(struct lws *lws);
+void lws_output_destroy(struct lws *lws);
+
+/* --- surface.c --- */
+struct lws_surface *lws_surface_create(struct lws *lws, struct wl_resource *res);
+void lws_surface_destroy(struct lws_surface *surface);
+void lws_surface_send_frame_callbacks(struct lws_surface *surface);
+void lws_surface_commit(struct lws_surface *surface);
+bool lws_surface_copy_buffer(struct lws_surface *surface,
+                             struct wl_resource *buffer);
+void lws_surface_clear_image(struct lws_surface *surface);
+bool lws_surface_visible(const struct lws_surface *surface);
+void lws_surface_set_buffer(struct lws_surface *surface, struct wl_resource *b);
+
+/* --- xdg.c --- */
+void lws_xdg_init(struct lws *lws);
+void lws_xdg_toplevel_mapped(struct lws_toplevel *t);
+void lws_xdg_toplevel_unmapped(struct lws_toplevel *t);
+void lws_xdg_toplevel_send_configure(struct lws_toplevel *t,
+                                     bool activated, bool fullscreen);
+struct lws_icon *lws_icon_ref(struct lws_icon *icon);
+void lws_icon_unref(struct lws_icon *icon);
+
+/* --- seat.c --- */
+void lws_seat_init(struct lws *lws);
+void lws_seat_destroy(struct lws *lws);
+void lws_focus_refresh(struct lws *lws);
+void lws_seat_surface_gone(struct lws *lws, struct lws_surface *surface);
+void lws_input_key(struct lws *lws, uint32_t code, bool pressed);
+void lws_input_pointer_motion(struct lws *lws, double dx, double dy);
+void lws_input_pointer_motion_abs(struct lws *lws, double x, double y);
+void lws_input_pointer_button(struct lws *lws, uint32_t button, bool pressed);
+void lws_input_pointer_axis(struct lws *lws, double delta);
+void lws_input_touch_down(struct lws *lws, int32_t id, double x, double y);
+void lws_input_touch_motion(struct lws *lws, int32_t id, double x, double y);
+void lws_input_touch_up(struct lws *lws, int32_t id);
+
+/* --- overview.c --- */
+void lws_overview_enter(struct lws *lws);
+void lws_overview_leave(struct lws *lws, bool activate_selected);
+void lws_overview_task_removed(struct lws *lws, struct lws_toplevel *t);
+void lws_overview_pointer_motion(struct lws *lws, double x, double y);
+void lws_overview_pointer_button(struct lws *lws, uint32_t button, bool pressed);
+void lws_overview_pointer_axis(struct lws *lws, double delta);
+void lws_overview_touch_down(struct lws *lws, int32_t id, double x, double y);
+void lws_overview_touch_motion(struct lws *lws, int32_t id, double x, double y);
+void lws_overview_touch_up(struct lws *lws, int32_t id);
+void lws_overview_render(struct lws *lws);
+void lws_overview_layout(struct lws *lws, struct lws_layout *layout);
+void lws_overview_key(struct lws *lws, uint32_t code, bool pressed);
+
+/* --- render.c --- */
+void lws_render_desktop(struct lws *lws);
+void lws_render_cursor(struct lws *lws);
+void lws_render_frame(struct lws *lws);
+bool lws_render_capture(struct lws *lws, const char *path);
+void lws_ui_second(struct lws *lws);
+void lws_ui_task_changed(struct lws *lws, struct lws_toplevel *t);
+
+/* --- input.c --- */
+bool lws_input_init(struct lws *lws, const int *fds, int count);
+void lws_input_destroy(struct lws *lws);
+bool lws_control_init(struct lws *lws, int listen_fd);
+void lws_control_destroy(struct lws *lws);
+
+/* --- util.c / socket helpers --- */
+void lws_log_set_verbose(bool verbose);
+int lws_bind_unix(const char *path);
+int lws_make_runtime_dir(const char *preferred, char **path_out);
+int lws_bind_wayland(const char *runtime_dir, const char *name, char **path_out);
+int lws_bind_control(const char *path);
+char *lws_strdup(const char *s);
+char *lws_strdup_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+int64_t lws_now_ms(void);
+bool lws_mkdir_p(const char *path, int mode);
+void lws_unlink_quiet(const char *path);
+
+/* --- main.c helpers --- */
+int lws_android_launcher(const struct lws_config *config);
+int lws_probe_inputs(const struct lws_config *config, int *fds, int max);
+bool lws_payload_unpack(const char *dir, char **jar_out, char **lib_out);
+
+#endif
