@@ -87,7 +87,7 @@ $(GEN_CLIENT):
 $(GEN)/wayland-server-protocol.h: third_party/wayland/wayland.xml | $(GEN)
 	$(WAYLAND_SCANNER) server-header $< $@
 $(GEN)/wayland-protocol.c: third_party/wayland/wayland.xml | $(GEN)
-	$(WAYLAND_SCANNER) private-code $< $@
+	$(WAYLAND_SCANNER) public-code $< $@
 $(GEN)/xdg-shell-server-protocol.h: protocols/xdg-shell.xml | $(GEN)
 	$(WAYLAND_SCANNER) server-header $< $@
 $(GEN)/xdg-shell-protocol.c: protocols/xdg-shell.xml | $(GEN)
