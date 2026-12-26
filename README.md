@@ -172,9 +172,8 @@ lws [options]
 --size WxH               输出尺寸（无头默认 1080x570；Android 默认读 wm size）
 --width N --height N     分开指定输出宽高
 --socket NAME            Wayland socket 名（默认 wayland-0）
---runtime-dir DIR        socket 所在目录
-                         （默认 $XDG_RUNTIME_DIR，否则 /data/local/lws，
-                         普通 Linux 上否则 /tmp/lws-UID）
+--runtime-dir DIR        socket 所在目录（默认 $XDG_RUNTIME_DIR；
+                         Android 输出否则 /data/local/lws；无头模式否则 /tmp/lws-UID）
 --control PATH           自动化控制 socket
 --screenshot FILE        退出及收到 SIGUSR1 时写当前帧 PNG
 --record DIR             运行时写 PNG 帧序列

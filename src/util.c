@@ -161,13 +161,13 @@ int lws_bind_control(const char *path) {
 }
 
 int lws_make_runtime_dir(const char *preferred, char **path_out) {
-#ifdef LWS_ANDROID
-  const char *fallback = "/data/local/lws";
-#else
+  /* Android's launcher always passes /data/local/lws explicitly for the
+   * default output. Headless builds (including the ARM64 binary run on a Linux
+   * host or under qemu) fall back to a per-user /tmp directory, which works
+   * without root. */
   char temp[64];
   snprintf(temp, sizeof(temp), "/tmp/lws-%u", (unsigned)getuid());
   const char *fallback = temp;
-#endif
   const char *dir = preferred;
   if (!dir || !*dir)
     dir = getenv("XDG_RUNTIME_DIR");
