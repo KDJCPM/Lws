@@ -1,17 +1,24 @@
-# 验证记录（v0.5.0：剪贴板/拖放等桌面协议补全；保持 GPU/dmabuf 直通）
+# 验证记录（v0.6.0：dmabuf v4 feedback、完整 dmabuf 与 Lws 作为嵌套父容器）
 
-本页记录 Lws **v0.5.0** 的构建与测试证据。v0.5.0 在 v0.4.1 的 DRM/KMS、嵌套
-Wayland、headless 后端与 GPU/dmabuf 直通之上，补全了 `foot`/`wl-clipboard`/
-`grim`/`weston-dnd`/`weston-constraints` 使用的标准桌面协议：
-`wl_data_device_manager` v3（剪贴板 + 基础 DnD）、primary selection、pointer
-constraints / relative pointer、keyboard-shortcuts/idle inhibit、`wlr-screencopy`；
-并修复了 `wp_viewport` 在 wl_surface 销毁后被提前移除导致 `foot` 退出时
-`invalid object` 的问题。全部新增代码在 `liblws.so` 内，不增加外部依赖或包体积
-量级（发布包 Linux ARM64 8,425,695 字节，较 v0.4.1 +11,747 字节；Android 8,412,667 字节，较 v0.4.1 +11,218 字节；SHA 见文末）。
+本页记录 Lws **v0.6.0** 的构建与测试证据。v0.6.0 保留 v0.5.0 的全部协议与
+GPU/dmabuf 直通能力，并完成：
 
-v0.4.0 阶段增加了嵌套 **GPU/dmabuf 直通** 和一组标准协议；v0.4.1 修复了真实
-GPU 客户端（Mesa `create_immed`）暴露的 dmabuf 参数对象生命周期错误（详见下文
-“真实 Adreno 验证”）；v0.5.0 保留并回归这些能力。
+- `zwp_linux_dmabuf_v1` 从 v3 升至 **v4**；完整实现
+  `zwp_linux_dmabuf_feedback_v1` 全套事件（`main_device`、`format_table`、
+  `tranche_target_device`/`tranche_flags`/`tranche_formats`/`tranche_done`、
+  `done`）以及 default 与 **per-surface feedback**；
+- 只广告**有效显式 modifier**：`DRM_FORMAT_MOD_INVALID` 不再出现在 v4
+  feedback（或 legacy v3 modifier 事件）中；旧客户端发送隐式 modifier 时兼容
+  转发/尝试软件映射；
+- **完整 dmabuf**：顶层与递归子表面、多 plane/每 plane 独立 fd、按表面树
+  定位/裁剪缩放的父 GPU 子表面、帧回调与 release 转发、全屏 GPU 遮挡时跳过 CPU
+  underlay；
+- 无 GPU 父合成器时提供 linear RGB 的 **软件 dmabuf 导入**，使 Lws 在 DRM/
+  headless/非 dmabuf 父环境下也能接受 dmabuf 并作为嵌套合成器的**父容器**；
+- `weston → Lws A → Lws B → vkmark` 父链实测继续使用 Adreno 829 硬件渲染。
+
+**分支策略**：`legacy` 分支保留 v0.5.0 状态（`44fc2c5`，与 `v0.5.0` tag 一致）；
+`main` 承载 v0.6.0 的 dmabuf v4/feedback/父容器改造。
 
 没有 root 检查、没有 SurfaceFlinger/composer 停止、没有 `libgui`/`libandroid`/
 Java；Android 10 包仍是标准无 root Wayland 合成器。
@@ -20,18 +27,142 @@ Java；Android 10 包仍是标准无 root Wayland 合成器。
 
 - 工作流：[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
 - **Android 10 ARM64 包**（`debian:trixie` + NDK r27c）：
-  `make android` → `dist/lws-v0.5.0-android10-arm64.tar.gz`
+  `make android` → `dist/lws-v0.6.0-android10-arm64.tar.gz`
 - **Linux ARM64 包**（`debian:bookworm` + `gcc-aarch64-linux-gnu`，glibc 2.36 基线）：
-  `make linux` → `dist/lws-v0.5.0-linux-arm64.tar.gz`
+  `make linux` → `dist/lws-v0.6.0-linux-arm64.tar.gz`
 - 包结构不变：`lws/bin/lws`（RUNPATH `$ORIGIN/../lib`）+ `lws/lib/{liblws.so,
   libwayland-server.so, libwayland-client.so, libdrm.so*, libffi.so*}`；
   无 Android 显示库/Java。两个 build job 运行
   [`scripts/verify-package.sh`](../scripts/verify-package.sh)。
-- v0.4.0/0.4.1/0.5.0 新增协议代码都在 `liblws.so` 内，不增加外部依赖；新 XML 来自
+- v0.4.0/0.4.1/0.5.0/0.6.0 新增协议/代码都在 `liblws.so` 内，不增加外部依赖；新 XML 来自
   wayland-protocols（MIT，`protocols/COPYING-wayland-protocols`）；核心
   `wl_data_device_manager` 来自 `third_party/wayland/wayland.xml`。
 
-当前发布：[v0.5.0](https://github.com/KDJCPM/Lws/releases/tag/v0.5.0)（SHA 见文末）。
+当前发布：[v0.6.0](https://github.com/KDJCPM/Lws/releases/tag/v0.6.0)（SHA 见文末）。
+
+## v0.6.0 目标与实现（dmabuf v4 feedback + 父容器）
+
+用户要求：创建 `legacy` 分支保存当前 `main`，然后在 `main` 上把
+`zwp_linux_dmabuf_v1` 从 v3 提升到 v4、加入 `zwp_linux_dmabuf_feedback_v1`
+全套事件与 surface feedback、保证 modifier 有效，并支持完整 dmabuf，使 Lws
+自身也能作为嵌套合成器的父容器。
+
+实现要点（代码位于 `src/dmabuf.c`、`src/wayland_backend.c`、`src/compositor.c`、
+`src/surface.c`、`src/backend.h`）：
+
+1. **服务端 v4 + feedback**：所有后端暴露 `zwp_linux_dmabuf_v1` v4（向客户端
+   最高绑定 v4；协议 XML vendored 为 v5，但 v5 仅收紧错误语义，Lws 不声明
+   v5）。`get_default_feedback` 与 `get_surface_feedback` 创建
+   `zwp_linux_dmabuf_feedback_v1` 对象并立即发送完整事件流；surface feedback
+   在 wl_surface 销毁后变 inert 但保留到客户端 destroy；父 feedback 变化时
+   `lws_dmabuf_feedback_changed()` 向所有存活反馈对象重发。
+   `format_table` 使用独立匿名临时文件（每个 feedback 发送新 fd，客户端
+   `mmap(PROT_READ, MAP_PRIVATE)`）。
+2. **Valid modifier**：格式表/tranche 过滤 `DRM_FORMAT_MOD_INVALID` 并去重，
+   只发送显式有效 modifier；确保非空 tranche 且至少一个 tranche 的
+   `target_device == main_device`。v3 绑定仅收到有效 format/modifier 事件；
+   v3 旧客户端（如 `weston-simple-dmabuf-egl`）发送隐式 INVALID 时兼容：
+   原样转发给父合成器（由父推导有效 modifier）或尝试软件映射。
+3. **父 feedback 客户端**：嵌套后端对父 `zwp_linux_dmabuf_v1` 最高绑定 v4，
+   绑定后请求 default feedback，创建自身 toplevel 后请求 surface feedback，
+   解析 format table、main/target device、tranche flags 与 16-bit 索引；父为
+   v3 时收集 legacy 事件并合成 v4 feedback（main device 取父值或本机 render
+   node）。父链 A→B 时 B 收到 A 的 v4 反馈（`parent dmabuf feedback: 38
+   formats, 1 tranches, main 57984`）。
+4. **完整 dmabuf**：`lws_dmabuf_buffer` 保存每 plane 独立 fd（最多 4）；
+   `params.add` 校验 modifier 一致；`gpu_view_import` 按 plane 转发 fd。可见
+   dmabuf 表面（顶层 + 递归子表面）由 `collect_visible_dmabufs()` 收集为
+   `lws_dmabuf_view`，`sync_dmabufs()` 为每个表面创建/复用父 GPU 子表面，应用
+   位置、viewport 裁剪/缩放和表面树 z 序；父帧回调按表面分发 frame callback 与
+   presentation，父 buffer release 转发为客户端 release；`dmabuf_surface_gone`
+   在表面释放前移除视图，避免回调 UAF。全屏 GPU 视图遮挡时跳过 CPU underlay，
+   但非 dmabuf underlay 的 frame callback 仍由父帧驱动。
+5. **软件 dmabuf 导入**：DRM/headless/非 dmabuf 父环境暴露
+   `ARGB8888/XRGB8888/ABGR8888/XBGR8888 + LINEAR` 的 v4 feedback；提交时
+   `mmap` 单 plane dmabuf，转换为 Lws `0xAABBGGRR`，应用 buffer transform，
+   复制后立即 release；dimensions/stride/offset/map size 均做上限校验。
+   因此 headless A 也可作为嵌套 Lws B 的父容器（B 的 dmabuf 经 A 软件导入）。
+6. **测试与脚本**：`tests/test_dmabuf_feedback.c`（v4 全套事件/surface
+   feedback/表索引/有效 modifier/legacy 事件为 0）、`tests/test_dmabuf_sw.c`
+   （软件导入四色象限 + release）、`tests/dmabuf-feedback-smoke.sh`（headless
+   软件 + headless A→B 父链 + 可选 weston GL 硬件）、
+   `scripts/gpu-chain-test.sh`（weston→A→B→vkmark 硬件父链 + 概览隐藏/恢复）。
+
+### v0.6.0 本地验证结果
+
+环境：aarch64 Ubuntu 24.04 容器；Adreno 829 (`/dev/dri/renderD128`) + Mesa 27
+turnip（Vulkan）+ 系统 Mesa 25 llvmpipe 作为 weston GL 父合成器（GL 仅用于导入
+dmabuf）。
+
+**协议/主机回归（全部通过）**：
+
+| 测试 | 结果 |
+|---|---|
+| `tests/run-tests.sh host` | **569 checks PASS** |
+| `tests/protocol-smoke.sh` | **25 interfaces**，全 PASS |
+| `tests/compat-smoke.sh` | 剪贴板/primary/foot/grim/constraints/DnD 全 PASS，无协议错误 |
+| `tests/dmabuf-feedback-smoke.sh` | headless 软件 feedback + 四色象限 + release PASS；headless A→B 父链 PASS；嵌套硬件 feedback PASS |
+
+`tests/dmabuf-feedback-smoke.sh` 实际输出：
+
+```
+== dmabuf v4 feedback smoke ==
+dmabuf-feedback-test: OK version=4 legacy=0 default(table=4 tranches=1 main=0xe280) surface(table=4 tranches=1 main=0xe280)
+PASS headless software dmabuf import (800x600, quadrants correct)
+PASS nested Lws parent + software dmabuf import (800x600, quadrants correct)
+PASS headless software dmabuf feedback
+dmabuf-feedback-test: OK version=4 legacy=0 default(table=38 tranches=1 main=0xe280) surface(table=38 tranches=1 main=0xe280)
+PASS nested hardware dmabuf feedback
+dmabuf feedback smoke: PASS
+```
+
+`wayland-info` 在嵌套硬件 Lws 上看到的 v4 输出（节选；38 个有效 pair，全部
+LINEAR；没有 `INVALID`）：
+
+```
+interface: 'zwp_linux_dmabuf_v1',                        version:  4, name: 18
+	main device: 0xE280
+	tranche
+		target device: 0xE280
+		flags: none
+		formats (fourcc) and modifiers (names):
+		0x48344241 = 'AB4H'; 0x0000000000000000 = LINEAR
+		...
+		0x34325241 = 'AR24'; 0x0000000000000000 = LINEAR
+```
+
+headless 软件 feedback 为 4 个 LINEAR RGB 格式，main/target 同样指向本机
+render node（`0xe280`）。
+
+**真实 Adreno 829 GPU 回归（v0.6.0 最终构建）**：
+
+| 场景 | 命令/脚本 | 结果 |
+|---|---|---|
+| 直接 v4 feedback 硬件直通 | `scripts/gpu-vkmark-test.sh` | Adreno 829，`FPS: 12043`，父截图 `unique=935 nonblack=48485/615600` |
+| legacy implicit v3 客户端 | `scripts/gpu-nested-test.sh` | `weston-simple-dmabuf-egl` PASS；visible `unique=69632 nonblack=146969/480000`，overview `unique=1369` |
+| Lws 作为父容器父链 | `scripts/gpu-chain-test.sh` | `weston → Lws A → Lws B → vkmark` PASS；Adreno 829，`FPS: 8456`；A 概览隐藏/恢复、客户端存活；父截图 visible `unique=935 nonblack=62466/615600`、overview `unique=1043`、restored `unique=935 nonblack=38060/615600` |
+| headless 软件 dmabuf | 手动 `vkmark -b vertex` 连 headless | Adreno 829，`FPS: 803`；Lws 截图 `unique=219 nonblack=36999/800x600` |
+| headless A → nested B → vkmark | 手动两级 Lws | Adreno 829，`FPS: 602`；A 截图 `unique=219 nonblack=36967/800x600` |
+| legacy implicit 客户端两级父链 | `weston-simple-dmabuf-egl` 连 B（B 连 A，A 连 weston） | 客户端存活，无协议错误，父截图 `unique=69304 nonblack=122820/800x600` |
+
+父链截图（`weston → A → B → vkmark`）与 headless 软件 dmabuf 截图：
+
+| 父链 GPU 可见 | Lws A 概览（GPU 隐藏） |
+|---|---|
+| ![父链 GPU](screenshot-chain-visible.png) | ![父链概览](screenshot-chain-overview.png) |
+
+| headless 软件导入 vkmark | headless A → B 四色测试图 |
+|---|---|
+| ![软件 dmabuf](screenshot-soft-dmabuf.png) | ![软件父链](screenshot-soft-chain.png) |
+
+**边界**：硬件零拷贝仍要求嵌套后端 + 支持 dmabuf v3/v4 的父合成器；DRM/
+headless/非 dmabuf 父只做 linear 单 plane 32-bit RGB 软件导入，不支持
+tiled/压缩/YUV 或多 plane 软件导入；GPU 子表面恒在 CPU canvas 之上（CPU 内容
+叠在 GPU 之上的任意 z 序不支持）；未实现 direct KMS scanout、显式同步
+（`wp_linux_drm_syncobj_v1`）、客户端自定义 tranche 重排；CPU
+`--screenshot`/`--record` 包含软件导入 dmabuf，但不包含父合成器直接显示的 GPU
+画面。`weston-simple-dmabuf-egl` 的隐式 modifier 兼容路径会原样转发给父
+合成器；v4 feedback 本身绝不广告 INVALID modifier。
 
 ## 用户报告的问题与修复
 
@@ -134,7 +265,7 @@ CI 最近一次全绿：**v0.5.0 tag 运行
 
 ```
 == protocol smoke ==
-PASS globals (24 interfaces)
+PASS globals (25 interfaces)
 protocol-test: OK fractional=120 token=lws-1-1 single_pixel=1 content=1 tearing=1 cursor=1 presentation=1 clock=1 subsurf=1
 protocol-test: READY inhibit=1 idle=1
 protocol-test: RELEASED key1=1
@@ -144,9 +275,9 @@ PASS subsurf client rendered
 PASS scaler client rendered
 PASS presentation client rendered
 PASS simple-shm client rendered
-PASS subsurfaces render (nonblack=480000/480000, unique=11503)
+PASS subsurfaces render (nonblack=480000/480000, unique=4215)
 PASS viewporter render (red=276019, blue=190160, unique=190)
-PASS presentation render (nonblack=384912/480000, unique=1371)
+PASS presentation render (nonblack=384971/480000, unique=1578)
 PASS simple-shm render (nonblack=480000/480000, unique=3269)
 PASS presentation feedback timings present
 protocol smoke: PASS
@@ -161,8 +292,8 @@ protocol smoke: PASS
   `xdg_activation_v1`、`wl_data_device_manager` v3、
   `zwp_primary_selection_device_manager_v1`、`zwp_relative_pointer_manager_v1`、
   `zwp_pointer_constraints_v1`、`zwp_keyboard_shortcuts_inhibit_manager_v1`、
-  `zwp_idle_inhibit_manager_v1`、`zwlr_screencopy_manager_v1` 等 **24 个
-  interface**（headless）；
+  `zwp_idle_inhibit_manager_v1`、`zwlr_screencopy_manager_v1`、
+  `zwp_linux_dmabuf_v1` 等 **25 个 interface**（headless）；
 - **[`tests/test_protocols.c`](../tests/test_protocols.c)**：
   - `wp_single_pixel_buffer_manager_v1` 红色 1×1 buffer 铺满输出；
   - `wl_subcompositor` 子表面（shm 绿色）+ `wp_viewporter`
@@ -327,7 +458,7 @@ DRM backend 未改动；v0.4.1 CI 会重新运行该 job。
   Android msm DRM（无 card0）。
 - 真实 Adreno 测试需要容器内额外准备 Mesa 27 Vulkan + `tva` shim + Wayland 1.26
   + `libdisplay-info`（见上）；这不是 Lws 发布包的一部分。用户 Termux 环境已有
-  自己的 Adreno/Mesa 配置，只需替换 Lws 二进制为 v0.5.0。
+  自己的 Adreno/Mesa 配置，只需替换 Lws 二进制为 v0.6.0。
 - 本地 `make host` 构建 host 版用于测试；Android/Linux ARM64 发布包由 CI 交叉
   构建并在 qemu 中测试。
 - 嵌套父合成器不是 labwc/KWin，而是 weston 13；`wl_subcompositor`、dmabuf、
@@ -335,12 +466,15 @@ DRM backend 未改动；v0.4.1 CI 会重新运行该 job。
 - `--screenshot`/`--record` 不包含父合成器直接显示的 GPU 画面；GPU 验证使用
   父合成器截图（`weston --debug` + `weston-screenshooter`）。
 
-## 未实现/限制（v0.5.0）
+## 未实现/限制（v0.6.0）
 
-- DRM/headless 后端仍为 CPU 软件合成（dumb + wl_shm），不暴露 dmabuf；无直接
-  scanout。screencopy 只捕获 CPU canvas；父合成器直接显示的 GPU dmabuf 不在
-  截图/录屏中。
-- dmabuf 仅嵌套、仅顶层表面；无 dmabuf 子表面、dmabuf feedback、显式同步。
+- DRM/headless 后端仍为 CPU 软件合成（dumb + wl_shm）；dmabuf 为 linear RGB
+  软件导入，无直接 scanout；tiled/压缩/YUV 与多 plane dmabuf 不能软件导入。
+  screencopy 只捕获 CPU canvas（含软件导入 dmabuf）；父合成器直接显示的 GPU
+  dmabuf 不在截图/录屏中。
+- 硬件 dmabuf 直通仅嵌套后端 + dmabuf v3/v4 父合成器；支持顶层/子表面、
+  多 plane/多 fd、v4 feedback；无显式同步、无 dmabuf 子表面 CPU 回退、无客户端
+  tranche 重排；GPU 子表面恒在 CPU canvas 之上。
 - 桌面协议已实现：`wl_data_device_manager` v3（剪贴板 + 基础 DnD，无拖拽图标、
   仅 Lws 表面间）、primary selection、`zwp_pointer_constraints_v1`（lock/confine，
   region/hint 忽略）、`zwp_relative_pointer_manager_v1`、

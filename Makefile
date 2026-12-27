@@ -249,6 +249,8 @@ $(GEN_CLIENT)/xdg-toplevel-icon-v1-client-protocol.c: protocols/xdg-toplevel-ico
 	$(WAYLAND_SCANNER) private-code $< $@
 $(GEN_CLIENT)/linux-dmabuf-v1-client-protocol.h: protocols/linux-dmabuf-v1.xml | $(GEN_CLIENT)
 	$(WAYLAND_SCANNER) client-header $< $@
+$(GEN_CLIENT)/linux-dmabuf-v1-client-protocol.c: protocols/linux-dmabuf-v1.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) private-code $< $@
 $(GEN_CLIENT)/viewporter-client-protocol.h: protocols/viewporter.xml | $(GEN_CLIENT)
 	$(WAYLAND_SCANNER) client-header $< $@
 $(GEN_CLIENT)/viewporter-client-protocol.c: protocols/viewporter.xml | $(GEN_CLIENT)
@@ -590,8 +592,36 @@ $(OUT)/host/test-protocols: tests/test_protocols.c \
 		-L$(BUILD)/host/lib -Wl,-rpath,$(abspath $(BUILD)/host/lib) \
 		-lwayland-client $(LIBS_COMMON) -o $@
 
-host: $(OUT)/host/lws/.stamp $(OUT)/host/test-window $(OUT)/host/test-protocols
-test-client: $(OUT)/host/test-window $(OUT)/host/test-protocols
+$(OUT)/host/test-dmabuf-feedback: tests/test_dmabuf_feedback.c \
+		$(GEN_CLIENT)/linux-dmabuf-v1-client-protocol.h \
+		$(GEN_CLIENT)/linux-dmabuf-v1-client-protocol.c \
+		| $(OUT) $(BUILD)/host/lib/libwayland-client.so
+	@mkdir -p $(dir $@)
+	$(HOST_CC) -O2 -g -D_GNU_SOURCE -Wall -Wextra -Wno-unused-parameter \
+		-I$(GEN) -I$(GEN_CLIENT) -Ithird_party/wayland \
+		tests/test_dmabuf_feedback.c \
+		$(GEN_CLIENT)/linux-dmabuf-v1-client-protocol.c \
+		-L$(BUILD)/host/lib -Wl,-rpath,$(abspath $(BUILD)/host/lib) \
+		-lwayland-client $(LIBS_COMMON) -o $@
+
+$(OUT)/host/test-dmabuf-sw: tests/test_dmabuf_sw.c \
+		$(GEN_CLIENT)/xdg-shell-client-protocol.h \
+		$(GEN_CLIENT)/xdg-shell-client-protocol.c \
+		$(GEN_CLIENT)/linux-dmabuf-v1-client-protocol.h \
+		$(GEN_CLIENT)/linux-dmabuf-v1-client-protocol.c \
+		| $(OUT) $(BUILD)/host/lib/libwayland-client.so
+	@mkdir -p $(dir $@)
+	$(HOST_CC) -O2 -g -D_GNU_SOURCE -Wall -Wextra -Wno-unused-parameter \
+		-I$(GEN) -I$(GEN_CLIENT) -Ithird_party/wayland \
+		-Ithird_party/libdrm/include/drm \
+		tests/test_dmabuf_sw.c \
+		$(GEN_CLIENT)/xdg-shell-client-protocol.c \
+		$(GEN_CLIENT)/linux-dmabuf-v1-client-protocol.c \
+		-L$(BUILD)/host/lib -Wl,-rpath,$(abspath $(BUILD)/host/lib) \
+		-lwayland-client $(LIBS_COMMON) -o $@
+
+host: $(OUT)/host/lws/.stamp $(OUT)/host/test-window $(OUT)/host/test-protocols $(OUT)/host/test-dmabuf-feedback $(OUT)/host/test-dmabuf-sw
+test-client: $(OUT)/host/test-window $(OUT)/host/test-protocols $(OUT)/host/test-dmabuf-feedback $(OUT)/host/test-dmabuf-sw
 
 check: host
 	tests/run-tests.sh host $(OUT)/host/lws/bin/lws

@@ -3,11 +3,14 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "lws.h"
 
+#include "backend.h"
 #include "dmabuf.h"
 #include "extra_protocols.h"
 
+#include <drm_fourcc.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 /* Internal hook implemented in xdg.c; called after wl_surface state has been
  * applied by a commit. */
@@ -233,6 +236,92 @@ static uint32_t transform_inverse_for_compositor(uint32_t transform) {
   }
 }
 
+/* Import a linear single-plane dmabuf into the CPU image. Used when the
+ * display backend cannot forward dmabufs to a parent (DRM/headless, or nested
+ * on a parent without dmabuf support). Linear 32-bit RGB formats are converted
+ * to Lws's 0xAABBGGRR memory order; tiled/compressed/YUV dmabufs are rejected
+ * (the software feedback advertises only linear RGB). */
+static bool surface_import_dmabuf_software(struct lws_surface *surface,
+                                           struct lws_dmabuf_buffer *buf) {
+  if (!surface || !buf || buf->nplanes != 1 || buf->fds[0] < 0)
+    return false;
+  if (buf->width <= 0 || buf->height <= 0 ||
+      buf->width > LWS_MAX_SURFACE_SIDE || buf->height > LWS_MAX_SURFACE_SIDE)
+    return false;
+  if ((uint64_t)buf->width * (uint64_t)buf->height > LWS_MAX_SURFACE_PIXELS)
+    return false;
+  /* Explicit LINEAR is guaranteed row-major. Legacy clients often send the
+   * implicit modifier even when only LINEAR was advertised; try those too,
+   * which works when the exporter allocated a linear buffer. */
+  if (buf->modifier != (uint64_t)DRM_FORMAT_MOD_LINEAR &&
+      buf->modifier != (uint64_t)DRM_FORMAT_MOD_INVALID)
+    return false;
+  const size_t stride = buf->planes[0].stride;
+  if (stride < (size_t)buf->width * 4u ||
+      stride > (size_t)buf->width * 16u + 4096u)
+    return false;
+  const size_t offset = buf->planes[0].offset;
+  if (offset > 16u * 1024u * 1024u)
+    return false;
+  const size_t map_len = offset + stride * (size_t)buf->height;
+  if (map_len == 0 || map_len > 512u * 1024u * 1024u)
+    return false;
+  void *map = mmap(NULL, map_len, PROT_READ, MAP_SHARED, buf->fds[0], 0);
+  if (map == MAP_FAILED)
+    return false;
+  const uint8_t *base = (const uint8_t *)map + offset;
+  uint32_t *out = malloc((size_t)buf->width * (size_t)buf->height *
+                         sizeof(uint32_t));
+  if (!out) {
+    munmap(map, map_len);
+    return false;
+  }
+  for (int y = 0; y < buf->height; y++) {
+    const uint32_t *src =
+        (const uint32_t *)(const void *)(base + (size_t)y * stride);
+    uint32_t *dst = out + (size_t)y * (size_t)buf->width;
+    for (int x = 0; x < buf->width; x++) {
+      const uint32_t p = src[x];
+      uint32_t q;
+      switch (buf->format) {
+      case DRM_FORMAT_ARGB8888:
+        q = (p & 0xff00ff00u) | ((p & 0x000000ffu) << 16) |
+            ((p & 0x00ff0000u) >> 16);
+        break;
+      case DRM_FORMAT_XRGB8888:
+        q = 0xff000000u | (p & 0x0000ff00u) | ((p & 0x000000ffu) << 16) |
+            ((p & 0x00ff0000u) >> 16);
+        break;
+      case DRM_FORMAT_ABGR8888:
+        q = p;
+        break;
+      case DRM_FORMAT_XBGR8888:
+        q = p | 0xff000000u;
+        break;
+      default:
+        free(out);
+        munmap(map, map_len);
+        return false;
+      }
+      dst[x] = q;
+    }
+  }
+  munmap(map, map_len);
+  int out_w = buf->width, out_h = buf->height;
+  if (surface->buffer_transform != WL_OUTPUT_TRANSFORM_NORMAL &&
+      !image_apply_transform(&out, &out_w, &out_h,
+                             surface->buffer_transform)) {
+    free(out);
+    return false;
+  }
+  free(surface->image);
+  surface->image = out;
+  surface->image_w = out_w;
+  surface->image_h = out_h;
+  surface->image_serial++;
+  return true;
+}
+
 /* ---- public surface API --------------------------------------------------- */
 
 bool lws_surface_copy_buffer(struct lws_surface *surface,
@@ -327,7 +416,13 @@ bool lws_surface_visible(const struct lws_surface *surface) {
   if (lws->overview || !lws->active)
     return false;
   const struct lws_toplevel *t = lws->active;
-  return t->mapped && !t->dead && t->surface == surface;
+  if (!t->mapped || t->dead || !t->surface)
+    return false;
+  /* The active window tree includes its subsurface descendants. */
+  for (const struct lws_surface *s = surface; s; s = s->parent)
+    if (s == t->surface)
+      return true;
+  return false;
 }
 
 void lws_surface_send_frame_callbacks(struct lws_surface *surface) {
@@ -398,11 +493,21 @@ void lws_surface_commit(struct lws_surface *surface) {
     struct lws_dmabuf_buffer *dmabuf =
         buffer ? lws_dmabuf_from_resource(buffer) : NULL;
     if (dmabuf) {
-      /* GPU memory: forward it to the display backend; no CPU copy and no
-       * immediate release (the backend releases it when the parent/scanout
-       * is done). */
-      lws_dmabuf_surface_set(surface, dmabuf);
-      lws_surface_clear_image(surface);
+      if (lws->backend && lws->backend->sync_dmabufs) {
+        /* GPU memory: forward it to the display backend; no CPU copy and no
+         * immediate release (the backend releases it when the parent/scanout
+         * is done). */
+        lws_dmabuf_surface_set(surface, dmabuf);
+        lws_surface_clear_image(surface);
+      } else {
+        /* No dmabuf-capable parent: import linear RGB into the CPU canvas and
+         * release the client buffer immediately after the copy. */
+        lws_dmabuf_surface_clear(surface);
+        lws_surface_clear_image(surface);
+        (void)surface_import_dmabuf_software(surface, dmabuf);
+        lws_dmabuf_surface_set(surface, dmabuf);
+        lws_dmabuf_surface_clear(surface);
+      }
       surface->has_content = true;
     } else {
       lws_dmabuf_surface_clear(surface);
@@ -468,6 +573,8 @@ void lws_surface_destroy(struct lws_surface *surface) {
 
   pending_guard_remove_for_surface(surface);
   lws_dmabuf_surface_destroyed(surface);
+  if (lws && lws->backend && lws->backend->dmabuf_surface_gone)
+    lws->backend->dmabuf_surface_gone(lws->backend, surface);
   lws_viewport_surface_destroyed(surface);
   lws_subsurface_surface_destroyed(surface);
   lws_extra_surface_gone(surface);

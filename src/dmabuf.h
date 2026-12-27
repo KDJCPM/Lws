@@ -19,7 +19,7 @@ struct lws_surface;
 struct lws_dmabuf_buffer {
   struct lws *lws;
   struct wl_resource *resource; /* client wl_buffer, or NULL once destroyed */
-  int fd;                       /* owned dup of plane 0 fd */
+  int fds[4];                   /* owned fds, one per plane */
   uint32_t format;
   uint64_t modifier;
   int width, height;
@@ -37,9 +37,10 @@ struct lws_dmabuf_buffer {
   struct wl_list link; /* lws dmabuf list (debug/cleanup) */
 };
 
-/* Create the zwp_linux_dmabuf_v1 global if the display backend supports GPU
- * pass-through (backend->dmabuf_supported && dmabuf_format_count > 0);
- * otherwise do nothing. Called from lws_create() after the backend is known. */
+/* Create the zwp_linux_dmabuf_v1 v4 global (with feedback) if the display
+ * backend supports GPU pass-through (backend->dmabuf_supported &&
+ * dmabuf_format_count > 0); otherwise do nothing. Called from lws_create()
+ * after the backend is known. */
 void lws_dmabuf_init(struct lws *lws);
 
 /* Destroy the global and release any remaining buffer objects. */
@@ -61,6 +62,10 @@ void lws_dmabuf_surface_set(struct lws_surface *surface,
                             struct lws_dmabuf_buffer *buffer);
 void lws_dmabuf_surface_clear(struct lws_surface *surface);
 void lws_dmabuf_surface_destroyed(struct lws_surface *surface);
+
+/* Called by a backend after its dmabuf_feedback snapshot changed; re-sends
+ * feedback to all live default/surface feedback objects. */
+void lws_dmabuf_feedback_changed(struct lws *lws);
 
 /* Called by a display backend when the parent compositor releases an imported
  * wl_buffer built from this dmabuf. Decrements backend_uses and sends

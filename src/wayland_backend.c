@@ -11,6 +11,7 @@
 #include "dmabuf.h"
 #include "lws.h"
 
+#include <drm_fourcc.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -42,10 +43,61 @@ struct nested_buffer {
   bool busy;
 };
 
+struct gpu_view;
+struct parent_feedback;
+
 struct gpu_import {
   struct nested_state *state;
+  struct gpu_view *view;
   struct lws_dmabuf_buffer *dmabuf;
   struct wl_buffer *buffer;
+  struct wl_list link;
+};
+
+/* One parent GPU subsurface representing a visible dmabuf surface in the
+ * active window tree (top-level or subsurface). */
+struct gpu_view {
+  struct nested_state *state;
+  struct lws_surface *owner; /* lws surface; identity/key */
+  struct wl_surface *wl_surface;
+  struct wl_subsurface *subsurface;
+  struct wp_viewport *viewport;
+  struct gpu_import *import;
+  struct wl_callback *frame_cb;
+  struct wl_list link;
+  int x, y;
+  int width, height;
+  double source_x, source_y, source_width, source_height;
+};
+
+/* Parent dmabuf feedback object. We keep both default feedback and feedback
+ * for our parent toplevel surface; the surface one is preferred when valid.
+ * Each object accumulates one atomic batch and compiles it on done. */
+struct parent_feedback {
+  struct nested_state *state;
+  struct zwp_linux_dmabuf_feedback_v1 *obj;
+  bool is_surface;
+
+  /* Pending batch. */
+  bool have_main;
+  uint64_t main_device;
+  struct lws_dmabuf_format *table;
+  size_t table_count;
+  struct {
+    uint64_t target_device;
+    uint32_t flags;
+    bool flags_set;
+    uint16_t *indices;
+    size_t count, cap;
+  } *tranches;
+  size_t tranche_count, tranche_cap;
+
+  /* Compiled snapshot (owned). */
+  bool valid;
+  struct lws_dmabuf_feedback feedback;
+  struct lws_dmabuf_format *formats;
+  size_t format_count;
+  bool main_from_parent;
   struct wl_list link;
 };
 
@@ -65,18 +117,23 @@ struct nested_state {
   struct xdg_toplevel *toplevel;
   struct wl_event_source *source;
 
-  /* Optional GPU pass-through: parent dmabuf + subcompositor surface. */
+  /* Optional GPU pass-through: parent dmabuf + subcompositor surfaces. */
   struct wl_subcompositor *subcompositor;
   struct zwp_linux_dmabuf_v1 *parent_dmabuf;
+  uint32_t parent_dmabuf_version;
   struct wp_viewporter *parent_viewporter;
-  struct wl_surface *gpu_surface;
-  struct wl_subsurface *gpu_subsurface;
-  struct wp_viewport *gpu_viewport;
-  struct lws_dmabuf_buffer *gpu_shown;
-  struct wl_callback *gpu_frame_cb;
+  struct wl_list gpu_views;
   struct wl_list gpu_imports;
+  struct wl_list parent_feedbacks;
+  struct parent_feedback *default_fb;
+  struct parent_feedback *surface_fb;
+  struct lws_backend *backend;
+  /* Legacy parent format list (v3 modifier events), filtered to valid
+   * modifiers; used to synthesise v4 feedback for v3-only parents. */
   struct lws_dmabuf_format *formats;
   size_t nformats, formats_cap;
+  uint64_t fallback_device;
+  bool feedback_notified;
 
   struct nested_buffer buffers[NESTED_BUFFERS];
   uint32_t *stage; /* latest canvas copy awaiting a free buffer */
@@ -640,25 +697,7 @@ static const struct xdg_surface_listener xdg_surface_listener = {
     .configure = xdg_surface_configure,
 };
 
-/* ---- GPU dmabuf pass-through --------------------------------------------- */
-
-static void gpu_import_release(void *data, struct wl_buffer *buffer) {
-  struct gpu_import *imp = data;
-  if (!imp)
-    return;
-  wl_list_remove(&imp->link);
-  imp->link.next = NULL;
-  imp->link.prev = NULL;
-  if (imp->dmabuf)
-    lws_dmabuf_parent_released(imp->dmabuf);
-  if (buffer)
-    wl_buffer_destroy(buffer);
-  free(imp);
-}
-
-static const struct wl_buffer_listener gpu_release_listener = {
-    .release = gpu_import_release,
-};
+/* ---- parent dmabuf legacy (v3) format/modifier events --------------------- */
 
 static void parent_dmabuf_handle_format(void *data,
                                         struct zwp_linux_dmabuf_v1 *dmabuf,
@@ -676,18 +715,20 @@ static void parent_dmabuf_handle_modifier(void *data,
                                           uint32_t lo) {
   (void)dmabuf;
   struct nested_state *st = data;
+  if (!st || st->parent_dmabuf_version >= 4)
+    return;
   uint64_t modifier = ((uint64_t)hi << 32) | (uint64_t)lo;
-  for (size_t i = 0; i < st->nformats; i++) {
+  if (modifier == (uint64_t)DRM_FORMAT_MOD_INVALID)
+    return; /* advertise valid explicit modifiers only */
+  for (size_t i = 0; i < st->nformats; i++)
     if (st->formats[i].format == format &&
         st->formats[i].modifier == modifier)
       return;
-  }
   if (st->nformats >= 1024)
     return;
   if (st->nformats == st->formats_cap) {
     size_t cap = st->formats_cap ? st->formats_cap * 2 : 32;
-    struct lws_dmabuf_format *nf =
-        realloc(st->formats, cap * sizeof(*nf));
+    struct lws_dmabuf_format *nf = realloc(st->formats, cap * sizeof(*nf));
     if (!nf)
       return;
     st->formats = nf;
@@ -703,80 +744,595 @@ static const struct zwp_linux_dmabuf_v1_listener parent_dmabuf_listener = {
     .modifier = parent_dmabuf_handle_modifier,
 };
 
+/* ---- parent dmabuf feedback ---------------------------------------------- */
+
+static void parent_feedback_reset_batch(struct parent_feedback *pf) {
+  free(pf->table);
+  pf->table = NULL;
+  pf->table_count = 0;
+  for (size_t i = 0; i < pf->tranche_count; i++)
+    free(pf->tranches[i].indices);
+  free(pf->tranches);
+  pf->tranches = NULL;
+  pf->tranche_count = pf->tranche_cap = 0;
+  pf->have_main = false;
+  pf->main_device = 0;
+}
+
+static void parent_feedback_free_compiled(struct parent_feedback *pf) {
+  if (!pf)
+    return;
+  for (size_t i = 0; i < pf->feedback.tranche_count; i++)
+    free(pf->feedback.tranches[i].formats);
+  free(pf->feedback.tranches);
+  free(pf->formats);
+  memset(&pf->feedback, 0, sizeof(pf->feedback));
+  pf->formats = NULL;
+  pf->format_count = 0;
+  pf->valid = false;
+}
+
+static void parent_feedback_destroy(struct parent_feedback *pf) {
+  if (!pf)
+    return;
+  if (pf->obj) {
+    zwp_linux_dmabuf_feedback_v1_destroy(pf->obj);
+    pf->obj = NULL;
+  }
+  parent_feedback_reset_batch(pf);
+  parent_feedback_free_compiled(pf);
+  if (pf->link.next) {
+    wl_list_remove(&pf->link);
+    pf->link.next = NULL;
+    pf->link.prev = NULL;
+  }
+  free(pf);
+}
+
+static uint64_t render_device_fallback(void) {
+  for (int i = 128; i < 136; i++) {
+    char path[64];
+    snprintf(path, sizeof(path), "/dev/dri/renderD%d", i);
+    struct stat sb;
+    if (stat(path, &sb) == 0)
+      return (uint64_t)sb.st_rdev;
+  }
+  for (int i = 0; i < 8; i++) {
+    char path[64];
+    snprintf(path, sizeof(path), "/dev/dri/card%d", i);
+    struct stat sb;
+    if (stat(path, &sb) == 0)
+      return (uint64_t)sb.st_rdev;
+  }
+  return 0;
+}
+
+static bool format_list_add(struct lws_dmabuf_format **list, size_t *n,
+                            size_t *cap, uint32_t format, uint64_t modifier) {
+  if (modifier == (uint64_t)DRM_FORMAT_MOD_INVALID)
+    return true;
+  for (size_t i = 0; i < *n; i++)
+    if ((*list)[i].format == format && (*list)[i].modifier == modifier)
+      return true;
+  if (*n == *cap) {
+    size_t nc = *cap ? *cap * 2 : 32;
+    struct lws_dmabuf_format *nl = realloc(*list, nc * sizeof(*nl));
+    if (!nl)
+      return false;
+    *list = nl;
+    *cap = nc;
+  }
+  (*list)[(*n)++] = (struct lws_dmabuf_format){.format = format,
+                                               .modifier = modifier};
+  return true;
+}
+
+static bool parent_feedback_append_tranche(struct parent_feedback *pf,
+                                           uint64_t target) {
+  if (pf->tranche_count == pf->tranche_cap) {
+    size_t nc = pf->tranche_cap ? pf->tranche_cap * 2 : 4;
+    void *nt = realloc(pf->tranches, nc * sizeof(*pf->tranches));
+    if (!nt)
+      return false;
+    pf->tranches = nt;
+    pf->tranche_cap = nc;
+  }
+  memset(&pf->tranches[pf->tranche_count], 0,
+         sizeof(pf->tranches[pf->tranche_count]));
+  pf->tranches[pf->tranche_count].target_device = target;
+  pf->tranche_count++;
+  return true;
+}
+
+static bool parent_feedback_compile(struct parent_feedback *pf) {
+  struct nested_state *st = pf->state;
+  struct lws_dmabuf_feedback fb;
+  memset(&fb, 0, sizeof(fb));
+  uint64_t main_dev = pf->have_main ? pf->main_device : 0;
+  if (main_dev == 0)
+    main_dev = st->fallback_device ? st->fallback_device
+                                   : render_device_fallback();
+  if (main_dev == 0) {
+    for (size_t i = 0; i < pf->tranche_count; i++)
+      if (pf->tranches[i].target_device != 0) {
+        main_dev = pf->tranches[i].target_device;
+        break;
+      }
+  }
+  fb.tranches = calloc(pf->tranche_count + 2, sizeof(*fb.tranches));
+  if (!fb.tranches)
+    return false;
+  bool have_main = false;
+  for (size_t ti = 0; ti < pf->tranche_count; ti++) {
+    const typeof(pf->tranches[0]) *pt = &pf->tranches[ti];
+    uint64_t target = pt->target_device ? pt->target_device : main_dev;
+    struct lws_dmabuf_format *fmts = NULL;
+    size_t nfmts = 0, cap = 0;
+    for (size_t k = 0; k < pt->count; k++) {
+      uint16_t idx = pt->indices[k];
+      if (idx >= pf->table_count)
+        continue;
+      const struct lws_dmabuf_format *row = &pf->table[idx];
+      if (!format_list_add(&fmts, &nfmts, &cap, row->format, row->modifier)) {
+        free(fmts);
+        goto fail;
+      }
+    }
+    if (nfmts == 0) {
+      free(fmts);
+      continue;
+    }
+    struct lws_dmabuf_tranche *t = &fb.tranches[fb.tranche_count++];
+    t->target_device = target;
+    t->flags = pt->flags_set ? pt->flags : 0;
+    t->formats = fmts;
+    t->format_count = nfmts;
+    if (target == main_dev)
+      have_main = true;
+  }
+  if (fb.tranche_count == 0 && st->formats && st->nformats > 0) {
+    struct lws_dmabuf_format *fmts = NULL;
+    size_t nfmts = 0, cap = 0;
+    for (size_t i = 0; i < st->nformats; i++)
+      if (!format_list_add(&fmts, &nfmts, &cap, st->formats[i].format,
+                           st->formats[i].modifier)) {
+        free(fmts);
+        goto fail;
+      }
+    if (nfmts > 0) {
+      struct lws_dmabuf_tranche *t = &fb.tranches[fb.tranche_count++];
+      t->target_device = main_dev;
+      t->flags = 0;
+      t->formats = fmts;
+      t->format_count = nfmts;
+      have_main = true;
+    } else {
+      free(fmts);
+    }
+  }
+  if (fb.tranche_count == 0)
+    goto fail;
+  struct lws_dmabuf_format *all = NULL;
+  size_t nall = 0, capall = 0;
+  for (size_t ti = 0; ti < fb.tranche_count; ti++)
+    for (size_t k = 0; k < fb.tranches[ti].format_count; k++)
+      if (!format_list_add(&all, &nall, &capall,
+                           fb.tranches[ti].formats[k].format,
+                           fb.tranches[ti].formats[k].modifier)) {
+        free(all);
+        goto fail;
+      }
+  if (nall == 0) {
+    free(all);
+    goto fail;
+  }
+  if (!have_main) {
+    struct lws_dmabuf_tranche *t = &fb.tranches[fb.tranche_count++];
+    t->target_device = main_dev;
+    t->flags = 0;
+    t->formats = calloc(nall, sizeof(*t->formats));
+    if (!t->formats) {
+      free(all);
+      goto fail;
+    }
+    memcpy(t->formats, all, nall * sizeof(*t->formats));
+    t->format_count = nall;
+  }
+  fb.main_device = main_dev;
+  parent_feedback_free_compiled(pf);
+  pf->feedback = fb;
+  pf->formats = all;
+  pf->format_count = nall;
+  pf->valid = true;
+  return true;
+
+fail:
+  for (size_t i = 0; i < fb.tranche_count; i++)
+    free(fb.tranches[i].formats);
+  free(fb.tranches);
+  return false;
+}
+
+static void nested_feedback_select(struct nested_state *st) {
+  struct parent_feedback *pf = NULL;
+  if (st->surface_fb && st->surface_fb->valid)
+    pf = st->surface_fb;
+  else if (st->default_fb && st->default_fb->valid)
+    pf = st->default_fb;
+  if (!pf || !st->backend)
+    return;
+  st->backend->dmabuf_formats = pf->formats;
+  st->backend->dmabuf_format_count = pf->format_count;
+  st->backend->dmabuf_feedback = &pf->feedback;
+  if (st->backend->dmabuf_supported && st->lws)
+    lws_dmabuf_feedback_changed(st->lws);
+}
+
+static void parent_feedback_done(void *data,
+                                 struct zwp_linux_dmabuf_feedback_v1 *obj) {
+  (void)obj;
+  struct parent_feedback *pf = data;
+  struct nested_state *st = pf->state;
+  bool ok = parent_feedback_compile(pf);
+  parent_feedback_reset_batch(pf);
+  if (ok) {
+    nested_feedback_select(st);
+    if (st->verbose)
+      nested_log(st, "parent dmabuf feedback: %zu formats, %zu tranches, "
+                     "main %llu", pf->format_count,
+                 pf->feedback.tranche_count,
+                 (unsigned long long)pf->feedback.main_device);
+  }
+}
+
+static void parent_feedback_format_table(
+    void *data, struct zwp_linux_dmabuf_feedback_v1 *obj, int32_t fd,
+    uint32_t size) {
+  (void)obj;
+  struct parent_feedback *pf = data;
+  if (fd >= 0) {
+    if (size > 0 && size % 16 == 0 && size <= 1024 * 1024) {
+      size_t n = size / 16;
+      void *map = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+      if (map != MAP_FAILED) {
+        free(pf->table);
+        pf->table = calloc(n, sizeof(*pf->table));
+        if (pf->table) {
+          pf->table_count = n;
+          for (size_t i = 0; i < n; i++) {
+            const uint8_t *e = (const uint8_t *)map + i * 16;
+            uint32_t fmt = 0;
+            uint64_t mod = 0;
+            memcpy(&fmt, e, sizeof(fmt));
+            memcpy(&mod, e + 8, sizeof(mod));
+            pf->table[i].format = fmt;
+            pf->table[i].modifier = mod;
+          }
+        }
+        munmap(map, size);
+      }
+    }
+    close(fd);
+  }
+}
+
+static void parent_feedback_main_device(
+    void *data, struct zwp_linux_dmabuf_feedback_v1 *obj,
+    struct wl_array *device) {
+  (void)obj;
+  struct parent_feedback *pf = data;
+  /* Do not reset the batch here: a compositor is allowed to send
+   * format_table before main_device. The previous batch was cleared on done. */
+  if (device && device->size >= sizeof(dev_t)) {
+    dev_t dev = 0;
+    memcpy(&dev, device->data, sizeof(dev));
+    pf->main_device = (uint64_t)dev;
+    pf->have_main = true;
+  }
+}
+
+static void parent_feedback_tranche_done(
+    void *data, struct zwp_linux_dmabuf_feedback_v1 *obj) {
+  (void)data;
+  (void)obj;
+}
+
+static void parent_feedback_tranche_target_device(
+    void *data, struct zwp_linux_dmabuf_feedback_v1 *obj,
+    struct wl_array *device) {
+  (void)obj;
+  struct parent_feedback *pf = data;
+  dev_t dev = 0;
+  if (device && device->size >= sizeof(dev_t))
+    memcpy(&dev, device->data, sizeof(dev));
+  parent_feedback_append_tranche(pf, (uint64_t)dev);
+}
+
+static void parent_feedback_tranche_formats(
+    void *data, struct zwp_linux_dmabuf_feedback_v1 *obj,
+    struct wl_array *indices) {
+  (void)obj;
+  struct parent_feedback *pf = data;
+  if (pf->tranche_count == 0)
+    parent_feedback_append_tranche(pf, 0);
+  if (!indices || !indices->data)
+    return;
+  typeof(pf->tranches[0]) *t = &pf->tranches[pf->tranche_count - 1];
+  size_t n = indices->size / sizeof(uint16_t);
+  const uint16_t *idx = indices->data;
+  for (size_t i = 0; i < n; i++) {
+    if (t->count == t->cap) {
+      size_t nc = t->cap ? t->cap * 2 : 32;
+      uint16_t *ni = realloc(t->indices, nc * sizeof(*ni));
+      if (!ni)
+        return;
+      t->indices = ni;
+      t->cap = nc;
+    }
+    t->indices[t->count++] = idx[i];
+  }
+}
+
+static void parent_feedback_tranche_flags(
+    void *data, struct zwp_linux_dmabuf_feedback_v1 *obj, uint32_t flags) {
+  (void)obj;
+  struct parent_feedback *pf = data;
+  if (pf->tranche_count == 0)
+    parent_feedback_append_tranche(pf, 0);
+  pf->tranches[pf->tranche_count - 1].flags = flags;
+  pf->tranches[pf->tranche_count - 1].flags_set = true;
+}
+
+static const struct zwp_linux_dmabuf_feedback_v1_listener
+    parent_feedback_listener = {
+        .done = parent_feedback_done,
+        .format_table = parent_feedback_format_table,
+        .main_device = parent_feedback_main_device,
+        .tranche_done = parent_feedback_tranche_done,
+        .tranche_target_device = parent_feedback_tranche_target_device,
+        .tranche_formats = parent_feedback_tranche_formats,
+        .tranche_flags = parent_feedback_tranche_flags,
+};
+
+static struct parent_feedback *parent_feedback_create(
+    struct nested_state *st, struct wl_surface *surface, bool is_surface) {
+  if (!st || !st->parent_dmabuf || st->parent_dmabuf_version < 4)
+    return NULL;
+  struct parent_feedback *pf = calloc(1, sizeof(*pf));
+  if (!pf)
+    return NULL;
+  pf->state = st;
+  pf->is_surface = is_surface;
+  if (is_surface) {
+    if (!surface)
+      goto fail;
+    pf->obj = zwp_linux_dmabuf_v1_get_surface_feedback(st->parent_dmabuf,
+                                                       surface);
+  } else {
+    pf->obj = zwp_linux_dmabuf_v1_get_default_feedback(st->parent_dmabuf);
+  }
+  if (!pf->obj)
+    goto fail;
+  wl_list_insert(st->parent_feedbacks.prev, &pf->link);
+  zwp_linux_dmabuf_feedback_v1_add_listener(pf->obj,
+                                            &parent_feedback_listener, pf);
+  if (is_surface)
+    st->surface_fb = pf;
+  else
+    st->default_fb = pf;
+  return pf;
+fail:
+  free(pf);
+  return NULL;
+}
+
+static void nested_feedback_synthesize_v3(struct nested_state *st) {
+  if (!st || !st->formats || st->nformats == 0)
+    return;
+  struct parent_feedback *pf = calloc(1, sizeof(*pf));
+  if (!pf)
+    return;
+  pf->state = st;
+  pf->is_surface = false;
+  uint64_t main_dev = st->fallback_device ? st->fallback_device
+                                          : render_device_fallback();
+  struct lws_dmabuf_format *fmts = NULL;
+  size_t n = 0, cap = 0;
+  for (size_t i = 0; i < st->nformats; i++)
+    if (!format_list_add(&fmts, &n, &cap, st->formats[i].format,
+                         st->formats[i].modifier)) {
+      free(fmts);
+      free(pf);
+      return;
+    }
+  if (n == 0) {
+    free(fmts);
+    free(pf);
+    return;
+  }
+  pf->feedback.tranches = calloc(1, sizeof(*pf->feedback.tranches));
+  if (!pf->feedback.tranches) {
+    free(fmts);
+    free(pf);
+    return;
+  }
+  pf->feedback.tranches[0].target_device = main_dev;
+  pf->feedback.tranches[0].flags = 0;
+  pf->feedback.tranches[0].formats = fmts;
+  pf->feedback.tranches[0].format_count = n;
+  pf->feedback.tranche_count = 1;
+  pf->feedback.main_device = main_dev;
+  /* Keep a separate union array: parent_feedback_free_compiled frees both
+   * the tranche format arrays and this union. */
+  pf->formats = calloc(n, sizeof(*pf->formats));
+  if (!pf->formats) {
+    free(fmts);
+    free(pf->feedback.tranches);
+    free(pf);
+    return;
+  }
+  memcpy(pf->formats, fmts, n * sizeof(*pf->formats));
+  pf->format_count = n;
+  pf->valid = true;
+  wl_list_insert(st->parent_feedbacks.prev, &pf->link);
+  st->default_fb = pf;
+  nested_feedback_select(st);
+}
+
+/* ---- GPU dmabuf pass-through (multi-surface views) ----------------------- */
+
+static void gpu_view_destroy(struct nested_state *st, struct gpu_view *v);
+
+static void gpu_import_release(void *data, struct wl_buffer *buffer) {
+  struct gpu_import *imp = data;
+  if (!imp)
+    return;
+  if (imp->view && imp->view->import == imp)
+    imp->view->import = NULL;
+  wl_list_remove(&imp->link);
+  imp->link.next = NULL;
+  imp->link.prev = NULL;
+  if (imp->dmabuf)
+    lws_dmabuf_parent_released(imp->dmabuf);
+  if (buffer)
+    wl_buffer_destroy(buffer);
+  free(imp);
+}
+
+static const struct wl_buffer_listener gpu_release_listener = {
+    .release = gpu_import_release,
+};
+
 static void gpu_frame_done(void *data, struct wl_callback *cb, uint32_t time) {
   (void)time;
-  struct nested_state *st = data;
-  if (st->gpu_frame_cb == cb)
-    st->gpu_frame_cb = NULL;
-  wl_callback_destroy(cb);
-  if (!st || st->closed || !st->lws)
+  struct gpu_view *v = data;
+  if (!v)
     return;
-  struct lws_surface *surface =
-      st->gpu_shown ? st->gpu_shown->current_for : NULL;
-  if (surface)
-    lws_gpu_frame_done(st->lws, surface);
+  if (v->frame_cb == cb)
+    v->frame_cb = NULL;
+  wl_callback_destroy(cb);
+  struct nested_state *st = v->state;
+  if (!st || st->closed || !st->lws || !v->owner)
+    return;
+  lws_gpu_frame_done(st->lws, v->owner);
 }
 
 static const struct wl_callback_listener gpu_frame_listener = {
     .done = gpu_frame_done,
 };
 
-static void gpu_request_frame(struct nested_state *st) {
-  if (!st || !st->gpu_surface || st->gpu_frame_cb)
+static void gpu_view_request_frame(struct gpu_view *v) {
+  if (!v || v->frame_cb || !v->wl_surface)
     return;
-  st->gpu_frame_cb = wl_surface_frame(st->gpu_surface);
-  if (st->gpu_frame_cb)
-    wl_callback_add_listener(st->gpu_frame_cb, &gpu_frame_listener, st);
+  v->frame_cb = wl_surface_frame(v->wl_surface);
+  if (v->frame_cb)
+    wl_callback_add_listener(v->frame_cb, &gpu_frame_listener, v);
 }
 
-static bool gpu_ensure_surface(struct nested_state *st) {
-  if (st->gpu_surface)
-    return true;
-  if (!st->compositor || !st->subcompositor || !st->surface)
-    return false;
-  st->gpu_surface = wl_compositor_create_surface(st->compositor);
-  if (!st->gpu_surface)
-    return false;
-  st->gpu_subsurface = wl_subcompositor_get_subsurface(
-      st->subcompositor, st->gpu_surface, st->surface);
-  if (!st->gpu_subsurface)
-    return false;
-  wl_subsurface_set_position(st->gpu_subsurface, 0, 0);
-  wl_subsurface_set_desync(st->gpu_subsurface);
-  if (st->parent_viewporter)
-    st->gpu_viewport =
-        wp_viewporter_get_viewport(st->parent_viewporter, st->gpu_surface);
-  return true;
+static void gpu_view_damage(struct nested_state *st, struct gpu_view *v,
+                            int width, int height) {
+  if (!st || !v || !v->wl_surface)
+    return;
+  if (st->compositor_version >= 4)
+    wl_surface_damage_buffer(v->wl_surface, 0, 0, width, height);
+  else
+    wl_surface_damage(v->wl_surface, 0, 0, width, height);
 }
 
-static bool nested_show_dmabuf(struct lws_backend *backend,
-                               struct lws_surface *surface,
-                               struct lws_dmabuf_buffer *buffer) {
-  (void)surface;
-  struct nested_state *st = backend ? backend->ctx : NULL;
-  if (!st || st->closed || !buffer || !st->parent_dmabuf)
-    return false;
-  if (!gpu_ensure_surface(st))
-    return false;
-  if (buffer->nplanes <= 0 || buffer->fd < 0)
-    return false;
-  if (st->gpu_shown == buffer) {
-    gpu_request_frame(st);
-    wl_surface_damage(st->gpu_surface, 0, 0, buffer->width, buffer->height);
-    wl_surface_commit(st->gpu_surface);
-    if (wl_display_flush(st->display) < 0 && errno != EAGAIN)
-      nested_log(st, "gpu flush failed: %s", strerror(errno));
-    return true;
+static struct gpu_view *gpu_view_create(struct nested_state *st,
+                                        struct lws_surface *owner) {
+  if (!st || !st->compositor || !st->subcompositor || !st->surface)
+    return NULL;
+  struct gpu_view *v = calloc(1, sizeof(*v));
+  if (!v)
+    return NULL;
+  v->state = st;
+  v->owner = owner;
+  v->wl_surface = wl_compositor_create_surface(st->compositor);
+  if (!v->wl_surface)
+    goto fail;
+  v->subsurface = wl_subcompositor_get_subsurface(st->subcompositor,
+                                                  v->wl_surface, st->surface);
+  if (!v->subsurface)
+    goto fail;
+  wl_subsurface_set_desync(v->subsurface);
+  if (st->parent_viewporter) {
+    v->viewport =
+        wp_viewporter_get_viewport(st->parent_viewporter, v->wl_surface);
+    if (!v->viewport)
+      goto fail;
   }
+  wl_list_insert(st->gpu_views.prev, &v->link);
+  return v;
+fail:
+  if (v->subsurface)
+    wl_subsurface_destroy(v->subsurface);
+  if (v->wl_surface)
+    wl_surface_destroy(v->wl_surface);
+  free(v);
+  return NULL;
+}
 
+static void gpu_view_destroy(struct nested_state *st, struct gpu_view *v) {
+  if (!v)
+    return;
+  if (v->frame_cb) {
+    wl_callback_destroy(v->frame_cb);
+    v->frame_cb = NULL;
+  }
+  if (v->import) {
+    v->import->view = NULL;
+    v->import = NULL;
+  }
+  if (v->wl_surface) {
+    wl_surface_attach(v->wl_surface, NULL, 0, 0);
+    wl_surface_commit(v->wl_surface);
+  }
+  if (v->viewport) {
+    wp_viewport_destroy(v->viewport);
+    v->viewport = NULL;
+  }
+  if (v->subsurface) {
+    wl_subsurface_destroy(v->subsurface);
+    v->subsurface = NULL;
+  }
+  if (v->wl_surface) {
+    wl_surface_destroy(v->wl_surface);
+    v->wl_surface = NULL;
+  }
+  if (v->link.next) {
+    wl_list_remove(&v->link);
+    v->link.next = NULL;
+    v->link.prev = NULL;
+  }
+  (void)st;
+  free(v);
+}
+
+static bool gpu_view_import(struct nested_state *st, struct gpu_view *v,
+                            struct lws_dmabuf_buffer *buffer) {
+  if (!st || !v || !buffer || !st->parent_dmabuf)
+    return false;
+  if (v->import) {
+    v->import->view = NULL;
+    v->import = NULL;
+    wl_surface_attach(v->wl_surface, NULL, 0, 0);
+  }
+  if (buffer->nplanes <= 0 || buffer->nplanes > 4)
+    return false;
   struct zwp_linux_buffer_params_v1 *params =
       zwp_linux_dmabuf_v1_create_params(st->parent_dmabuf);
   if (!params)
     return false;
   lws_dmabuf_backend_acquired(buffer);
   for (int i = 0; i < buffer->nplanes; i++) {
+    if (buffer->fds[i] < 0) {
+      zwp_linux_buffer_params_v1_destroy(params);
+      lws_dmabuf_parent_released(buffer);
+      return false;
+    }
     zwp_linux_buffer_params_v1_add(
-        params, buffer->fd, (uint32_t)i, buffer->planes[i].offset,
+        params, buffer->fds[i], (uint32_t)i, buffer->planes[i].offset,
         buffer->planes[i].stride, (uint32_t)(buffer->modifier >> 32),
         (uint32_t)(buffer->modifier & 0xffffffffu));
   }
@@ -797,37 +1353,136 @@ static bool nested_show_dmabuf(struct lws_backend *backend,
     return false;
   }
   imp->state = st;
+  imp->view = v;
   imp->dmabuf = buffer;
   imp->buffer = parent_buffer;
   wl_list_insert(&st->gpu_imports, &imp->link);
   wl_buffer_add_listener(parent_buffer, &gpu_release_listener, imp);
-
-  gpu_request_frame(st);
-  wl_surface_attach(st->gpu_surface, parent_buffer, 0, 0);
-  if (st->gpu_viewport) {
-    wp_viewport_set_source(st->gpu_viewport, wl_fixed_from_double(0.0),
-                           wl_fixed_from_double(0.0),
-                           wl_fixed_from_double((double)buffer->width),
-                           wl_fixed_from_double((double)buffer->height));
-    wp_viewport_set_destination(st->gpu_viewport, st->width, st->height);
-  }
-  wl_surface_damage(st->gpu_surface, 0, 0, buffer->width, buffer->height);
-  wl_surface_commit(st->gpu_surface);
-  st->gpu_shown = buffer;
-  if (wl_display_flush(st->display) < 0 && errno != EAGAIN)
-    nested_log(st, "gpu flush failed: %s", strerror(errno));
+  v->import = imp;
   return true;
 }
 
-static void nested_hide_dmabuf(struct lws_backend *backend) {
+static struct gpu_view *gpu_view_find(struct nested_state *st,
+                                      struct lws_surface *owner) {
+  struct gpu_view *v;
+  wl_list_for_each(v, &st->gpu_views, link) {
+    if (v->owner == owner)
+      return v;
+  }
+  return NULL;
+}
+
+static void nested_dmabuf_surface_gone(struct lws_backend *backend,
+                                       struct lws_surface *surface) {
   struct nested_state *st = backend ? backend->ctx : NULL;
-  if (!st || st->closed || !st->gpu_surface || !st->gpu_shown)
+  if (!st || st->closed)
     return;
-  wl_surface_attach(st->gpu_surface, NULL, 0, 0);
-  wl_surface_commit(st->gpu_surface);
-  st->gpu_shown = NULL;
+  struct gpu_view *v = gpu_view_find(st, surface);
+  if (v)
+    gpu_view_destroy(st, v);
   if (wl_display_flush(st->display) < 0 && errno != EAGAIN)
-    nested_log(st, "gpu hide flush failed: %s", strerror(errno));
+    nested_log(st, "gpu surface-gone flush failed: %s", strerror(errno));
+}
+
+static bool nested_sync_dmabufs(struct lws_backend *backend,
+                                const struct lws_dmabuf_view *views,
+                                size_t count) {
+  struct nested_state *st = backend ? backend->ctx : NULL;
+  if (!st || st->closed)
+    return false;
+  bool ok = true;
+  bool parent_commit = false;
+  for (size_t i = 0; i < count; i++) {
+    const struct lws_dmabuf_view *in = &views[i];
+    if (!in->surface || !in->buffer)
+      continue;
+    struct gpu_view *v = gpu_view_find(st, in->surface);
+    bool created = false;
+    if (!v) {
+      v = gpu_view_create(st, in->surface);
+      if (!v) {
+        ok = false;
+        continue;
+      }
+      created = true;
+    }
+    bool geom_changed =
+        created || v->x != in->x || v->y != in->y ||
+        v->width != in->width || v->height != in->height ||
+        v->source_x != in->source_x || v->source_y != in->source_y ||
+        v->source_width != in->source_width ||
+        v->source_height != in->source_height;
+    v->x = in->x;
+    v->y = in->y;
+    v->width = in->width;
+    v->height = in->height;
+    v->source_x = in->source_x;
+    v->source_y = in->source_y;
+    v->source_width = in->source_width;
+    v->source_height = in->source_height;
+
+    bool new_buffer = !v->import || v->import->dmabuf != in->buffer;
+    if (new_buffer) {
+      if (!gpu_view_import(st, v, in->buffer)) {
+        ok = false;
+        wl_surface_attach(v->wl_surface, NULL, 0, 0);
+        wl_surface_commit(v->wl_surface);
+        continue;
+      }
+    }
+    if (geom_changed) {
+      wl_subsurface_set_position(v->subsurface, in->x, in->y);
+      if (v->viewport) {
+        double sw = in->source_width > 0.0 ? in->source_width
+                                           : (double)in->buffer->width;
+        double sh = in->source_height > 0.0 ? in->source_height
+                                            : (double)in->buffer->height;
+        wp_viewport_set_source(v->viewport, wl_fixed_from_double(in->source_x),
+                               wl_fixed_from_double(in->source_y),
+                               wl_fixed_from_double(sw),
+                               wl_fixed_from_double(sh));
+        wp_viewport_set_destination(v->viewport, in->width > 0 ? in->width : 1,
+                                    in->height > 0 ? in->height : 1);
+      }
+      parent_commit = true;
+    }
+    bool need_commit = created || new_buffer || geom_changed || !v->frame_cb;
+    if (need_commit) {
+      if (new_buffer)
+        wl_surface_attach(v->wl_surface, v->import->buffer, 0, 0);
+      gpu_view_request_frame(v);
+      gpu_view_damage(st, v, in->buffer->width, in->buffer->height);
+      wl_surface_commit(v->wl_surface);
+    } else {
+      gpu_view_request_frame(v);
+    }
+  }
+  /* Destroy views that are no longer in the tree. */
+  struct gpu_view *v, *tmp;
+  wl_list_for_each_safe(v, tmp, &st->gpu_views, link) {
+    bool present = false;
+    for (size_t i = 0; i < count; i++)
+      if (views[i].surface == v->owner) {
+        present = true;
+        break;
+      }
+    if (!present)
+      gpu_view_destroy(st, v);
+  }
+  /* Keep GPU subsurfaces in the same stacking order as the surface tree. */
+  struct gpu_view *prev = NULL;
+  wl_list_for_each(v, &st->gpu_views, link) {
+    if (prev) {
+      wl_subsurface_place_above(v->subsurface, prev->wl_surface);
+      parent_commit = true;
+    }
+    prev = v;
+  }
+  if (parent_commit && st->surface)
+    wl_surface_commit(st->surface);
+  if (wl_display_flush(st->display) < 0 && errno != EAGAIN)
+    nested_log(st, "gpu flush failed: %s", strerror(errno));
+  return ok;
 }
 
 /* ---- registry ------------------------------------------------------------- */
@@ -858,10 +1513,14 @@ static void registry_global(void *data, struct wl_registry *registry,
         wl_registry_bind(registry, name, &wl_subcompositor_interface, 1);
   } else if (strcmp(interface, zwp_linux_dmabuf_v1_interface.name) == 0 &&
              !st->parent_dmabuf && version >= 3) {
+    st->parent_dmabuf_version = version >= 4 ? 4 : 3;
     st->parent_dmabuf = wl_registry_bind(
-        registry, name, &zwp_linux_dmabuf_v1_interface, 3);
+        registry, name, &zwp_linux_dmabuf_v1_interface,
+        st->parent_dmabuf_version);
     zwp_linux_dmabuf_v1_add_listener(st->parent_dmabuf,
                                      &parent_dmabuf_listener, st);
+    if (st->parent_dmabuf_version >= 4)
+      (void)parent_feedback_create(st, NULL, false);
   } else if (strcmp(interface, wp_viewporter_interface.name) == 0 &&
              !st->parent_viewporter) {
     st->parent_viewporter =
@@ -940,12 +1599,9 @@ static void nested_destroy(struct lws_backend *backend) {
     wl_event_source_remove(st->source);
     st->source = NULL;
   }
-  if (st->gpu_shown && st->gpu_surface)
-    nested_hide_dmabuf(backend);
-  if (st->gpu_frame_cb) {
-    wl_callback_destroy(st->gpu_frame_cb);
-    st->gpu_frame_cb = NULL;
-  }
+  struct gpu_view *gv, *gv_tmp;
+  wl_list_for_each_safe(gv, gv_tmp, &st->gpu_views, link)
+      gpu_view_destroy(st, gv);
   /* Parent dmabuf imports may hold pointers into lws_dmabuf_buffer objects that
    * lws_destroy has already released; only tear down the parent proxies. */
   struct gpu_import *imp, *imp_tmp;
@@ -956,18 +1612,12 @@ static void nested_destroy(struct lws_backend *backend) {
     free(imp);
   }
   wl_list_init(&st->gpu_imports);
-  if (st->gpu_viewport) {
-    wp_viewport_destroy(st->gpu_viewport);
-    st->gpu_viewport = NULL;
-  }
-  if (st->gpu_subsurface) {
-    wl_subsurface_destroy(st->gpu_subsurface);
-    st->gpu_subsurface = NULL;
-  }
-  if (st->gpu_surface) {
-    wl_surface_destroy(st->gpu_surface);
-    st->gpu_surface = NULL;
-  }
+  struct parent_feedback *pf, *pf_tmp;
+  wl_list_for_each_safe(pf, pf_tmp, &st->parent_feedbacks, link)
+      parent_feedback_destroy(pf);
+  wl_list_init(&st->parent_feedbacks);
+  st->default_fb = NULL;
+  st->surface_fb = NULL;
   if (st->parent_viewporter) {
     wp_viewporter_destroy(st->parent_viewporter);
     st->parent_viewporter = NULL;
@@ -1044,11 +1694,12 @@ static void nested_destroy(struct lws_backend *backend) {
   backend->attach = NULL;
   backend->detach = NULL;
   backend->destroy = NULL;
-  backend->show_dmabuf = NULL;
-  backend->hide_dmabuf = NULL;
   backend->dmabuf_supported = false;
   backend->dmabuf_formats = NULL;
   backend->dmabuf_format_count = 0;
+  backend->dmabuf_feedback = NULL;
+  backend->sync_dmabufs = NULL;
+  backend->dmabuf_surface_gone = NULL;
 }
 
 /* Wait until xdg_surface.configure arrives, bounded so a broken parent cannot
@@ -1087,7 +1738,10 @@ bool lws_wayland_backend_open(struct lws_backend *backend,
     return false;
   }
   st->verbose = config->verbose;
+  st->backend = backend;
   wl_list_init(&st->gpu_imports);
+  wl_list_init(&st->gpu_views);
+  wl_list_init(&st->parent_feedbacks);
   st->requested_width =
       config->width > 0 ? config->width : 1080;
   st->requested_height =
@@ -1131,6 +1785,8 @@ bool lws_wayland_backend_open(struct lws_backend *backend,
     nested_log(st, "wl_compositor_create_surface failed");
     goto fail;
   }
+  if (st->parent_dmabuf && st->parent_dmabuf_version >= 4)
+    (void)parent_feedback_create(st, st->surface, true);
   st->xdg_surface =
       xdg_wm_base_get_xdg_surface(st->wm_base, st->surface);
   if (!st->xdg_surface) {
@@ -1183,22 +1839,36 @@ bool lws_wayland_backend_open(struct lws_backend *backend,
   backend->detach = nested_detach;
   backend->present = nested_present;
   backend->destroy = nested_destroy;
-  wl_list_init(&st->gpu_imports);
-  if (st->parent_dmabuf && st->subcompositor && st->nformats > 0) {
+  st->fallback_device = render_device_fallback();
+  if (st->parent_dmabuf && st->parent_dmabuf_version < 4)
+    nested_feedback_synthesize_v3(st);
+  if (st->parent_dmabuf && st->parent_dmabuf_version >= 4) {
+    /* Surface feedback was requested when the toplevel surface was created;
+     * give the parent a roundtrip to deliver it before deciding. */
+    wl_display_roundtrip(st->display);
+  }
+  struct parent_feedback *pf = NULL;
+  if (st->surface_fb && st->surface_fb->valid)
+    pf = st->surface_fb;
+  else if (st->default_fb && st->default_fb->valid)
+    pf = st->default_fb;
+  if (st->parent_dmabuf && st->subcompositor && pf) {
     backend->dmabuf_supported = true;
-    backend->dmabuf_formats = st->formats;
-    backend->dmabuf_format_count = st->nformats;
-    backend->show_dmabuf = nested_show_dmabuf;
-    backend->hide_dmabuf = nested_hide_dmabuf;
-    nested_log(st, "GPU dmabuf pass-through ready (%zu format/modifier "
-                   "combinations)",
-               st->nformats);
+    backend->dmabuf_formats = pf->formats;
+    backend->dmabuf_format_count = pf->format_count;
+    backend->dmabuf_feedback = &pf->feedback;
+    backend->sync_dmabufs = nested_sync_dmabufs;
+    backend->dmabuf_surface_gone = nested_dmabuf_surface_gone;
+    nested_log(st, "GPU dmabuf pass-through ready (v4 feedback: %zu valid "
+                   "format/modifier combinations, %zu tranches)",
+               pf->format_count, pf->feedback.tranche_count);
   } else if (st->verbose) {
     nested_log(st,
                "parent lacks GPU dmabuf pass-through (dmabuf=%s subcompositor=%s "
                "formats=%zu); clients use wl_shm",
                st->parent_dmabuf ? "yes" : "no",
-               st->subcompositor ? "yes" : "no", st->nformats);
+               st->subcompositor ? "yes" : "no",
+               st->default_fb ? st->default_fb->format_count : 0);
   }
   if (st->verbose)
     nested_log(st, "nested window ready: %dx%d (parent compositor %s)",

@@ -40,10 +40,13 @@ root check, and no stopping of SurfaceFlinger or Android services.
     weston), `wl_shm` ARGB8888 double buffering, parent input forwarded into
     the seat; fixed `--size` min/max. Equivalent of `WLR_BACKENDS=wayland`.
     When the parent exposes `zwp_linux_dmabuf_v1` v3+ and `wl_subcompositor`,
-    Lws also exposes `zwp_linux_dmabuf_v1` to its clients and forwards their
-    dmabufs to a parent GPU subsurface (zero-copy hardware rendering); the
-    parent frame callback paces client frame callbacks and parent buffer
-    release is forwarded to the client. UI/overview remain CPU-composited.
+    Lws exposes `zwp_linux_dmabuf_v1` v4 + `zwp_linux_dmabuf_feedback_v1` to
+    its clients and forwards top-level/subsurface dmabufs to parent GPU
+    subsurfaces (zero-copy); parent feedback/tranches are forwarded or compiled
+    with valid explicit modifiers. Without such a parent (DRM/headless too),
+    Lws exposes linear-RGB v4 feedback and software-imports dmabufs into the
+    CPU canvas, so it can still act as the parent container for a nested
+    compositor. UI/overview remain CPU-composited.
   - **Headless**: `--no-output`, CPU canvas only.
 - `--no-output` / nested never require root, DRM, or `/dev/input` (unless
   `--evdev`); DRM uses only the permissions of the opened card/input nodes.
@@ -58,8 +61,8 @@ root check, and no stopping of SurfaceFlinger or Android services.
 | CLI, backend selection, sockets, evdev/control, docs, build/CI | `src/lws.h`, `src/backend.h`, `src/main.c`, `src/util.c`, `src/input.c`, `src/probe.c`, `Makefile`, `.github/`, `scripts/`, `README.md`, `docs/` |
 | Wayland core, surfaces, MRU windows, xdg-shell, icon, decoration | `src/compositor.c`, `src/surface.c`, `src/xdg.c`, `src/output.c` |
 | DRM/KMS output + page flip | `src/drm.c` |
-| Nested Wayland output + input forwarding + GPU dmabuf pass-through | `src/wayland_backend.c` |
-| `zwp_linux_dmabuf_v1` server objects + dmabuf ownership/release | `src/dmabuf.c`, `src/dmabuf.h` |
+| Nested Wayland output + input forwarding + parent v4 feedback + multi-surface GPU dmabuf pass-through | `src/wayland_backend.c` |
+| `zwp_linux_dmabuf_v1` v4 + `zwp_linux_dmabuf_feedback_v1` server, valid-modifier snapshots, multi-plane ownership, software RGB import | `src/dmabuf.c`, `src/dmabuf.h`, `src/surface.c` |
 | `wl_subcompositor` and subsurface tree | `src/subcompositor.c` |
 | `wp_viewporter` crop/scale | `src/viewporter.c` |
 | presentation, fractional-scale, cursor-shape, single-pixel, content-type, tearing-control, xdg-output, xdg-activation | `src/extra_protocols.c`, `src/extra_protocols.h` |
@@ -68,14 +71,16 @@ root check, and no stopping of SurfaceFlinger or Android services.
 | `wlr-screencopy` | `src/screencopy.c` |
 | Seat, keyboard/pointer/touch, keymap, focus | `src/seat.c` |
 | Recent-tasks UI, renderer, fonts, cursor | `src/overview.c`, `src/render.c`, `src/text.c` |
-| Wayland test clients, protocol/compat smoke, GPU smoke and integration tests | `tests/test_window.c`, `tests/test_protocols.c`, `tests/protocol-smoke.sh`, `tests/compat-smoke.sh`, `tests/suite.py`, `tests/run-tests.sh`, `scripts/gpu-nested-test.sh`, `scripts/gpu-vkmark-test.sh` |
+| Wayland test clients, protocol/compat/dmabuf smoke, GPU/chain smoke and integration tests | `tests/test_window.c`, `tests/test_protocols.c`, `tests/test_dmabuf_feedback.c`, `tests/test_dmabuf_sw.c`, `tests/protocol-smoke.sh`, `tests/compat-smoke.sh`, `tests/dmabuf-feedback-smoke.sh`, `tests/suite.py`, `tests/run-tests.sh`, `scripts/gpu-nested-test.sh`, `scripts/gpu-vkmark-test.sh`, `scripts/gpu-chain-test.sh` |
 
 ## Backends and lifecycle
 
 `struct lws_backend` (`src/backend.h`) is opened by `main.c` before
 `lws_create()`: `open()` fills `width/height`, `fd`, and callbacks
-`attach/detach/present/destroy`, plus optional GPU fields
-`dmabuf_supported/dmabuf_formats/dmabuf_format_count/show_dmabuf/hide_dmabuf`.
+`attach/detach/present/destroy`, plus optional dmabuf fields
+`dmabuf_supported/dmabuf_formats/dmabuf_format_count/dmabuf_feedback`,
+`sync_dmabufs(views,count)` (reconcile all visible dmabuf surfaces as parent GPU
+subsurfaces) and `dmabuf_surface_gone(surface)`.
 `compositor.c` stores it, calls `attach(backend, lws)` after the
 seat/input/listen sockets exist and before the first frame, and calls `detach()`
 in `lws_destroy_common()` before destroying the event loop. `main.c` calls
@@ -88,12 +93,20 @@ in `lws_destroy_common()` before destroying the event loop. `main.c` calls
 - Nested: `fd` is the parent Wayland connection; the callback dispatches parent
   events in the same `wl_event_loop`; `present` commits a free shm buffer or
   stages the frame until `wl_buffer.release`; input listeners call
-  `lws_input_*()`. When a visible toplevel has a dmabuf, `lws_repaint_now()`
-  calls `show_dmabuf()` instead of `present()`; `hide_dmabuf()` restores the CPU
-  canvas for overview/shm windows. Parent release callbacks go through
-  `lws_dmabuf_parent_released()`; parent frame callbacks call
-  `lws_gpu_frame_done()` to release client frame callbacks and presentation
-  feedback.
+  `lws_input_*()`. The backend binds the parent's dmabuf up to v4, requests
+  default/surface feedback, and keeps a `dmabuf_feedback` snapshot. On each
+  repaint, `lws_repaint_now()` collects every visible dmabuf surface (top-level
+  and subsurface tree) into `lws_dmabuf_view`s and calls `sync_dmabufs()`, which
+  creates/imports/positions parent GPU subsurfaces and forwards frame callbacks;
+  parent release goes through `lws_dmabuf_parent_released()`. A full-output GPU
+  view hides the CPU canvas, so the CPU render/present is skipped for that frame
+  (but non-dmabuf underlay callbacks are still paced from parent frames); when
+  the overview is open or the window is hidden, `sync_dmabufs(NULL,0)` detaches
+  everything and the CPU canvas is shown. `dmabuf_surface_gone()` drops views
+  before a surface is freed.
+- Headless/DRM/software: no `sync_dmabufs`; dmabuf surfaces are imported into
+  `surface->image` by `surface_import_dmabuf_software()` (linear RGB only) and
+  released immediately; v4 feedback advertises the matching LINEAR pairs.
 - Headless: `backend == NULL`; `output.c` treats the canvas as the output.
 
 Details and ABI/format notes are in [`BACKENDS.md`](BACKENDS.md).
@@ -105,9 +118,13 @@ Details and ABI/format notes are in [`BACKENDS.md`](BACKENDS.md).
 - `wl_subcompositor` v1: subsurface tree (position, place above/below,
   sync/desync, destroy); shm children are composited recursively by the CPU
   renderer; dmabuf children are not passed through.
-- `zwp_linux_dmabuf_v1` v3: only when the nested parent supports dmabuf v3+ and
-  subcompositor; format/modifier list is proxied from the parent; top-level
-  dmabufs are passed through zero-copy.
+- `zwp_linux_dmabuf_v1` v4 + `zwp_linux_dmabuf_feedback_v1`: advertised on every
+  backend. Feedback objects send main_device, format_table, tranche target/flags/
+  formats/done and done; only valid explicit modifiers are advertised. Nested
+  hardware forwards/compiles parent feedback and passes top-level + subsurface
+  dmabufs through zero-copy (multi-plane/multi-fd); DRM/headless use a
+  linear-RGB software import. `DRM_FORMAT_MOD_INVALID` is accepted from legacy
+  clients for compatibility but never advertised.
 - `wp_viewporter` v1: source crop + destination scale, applied by the CPU tree
   renderer; parent viewporter scales dmabuf top-levels to the output.
 - `wl_output` v4: geometry, mode (output size), scale 1, done, name/description.
@@ -145,11 +162,14 @@ premultiplied) with stb_truetype (Noto Sans SC + DejaVu embedded) and
 RoundRect geometry; `render.c` also writes PNG via stb_image_write. The backend
 converts to its native format (XRGB8888 for DRM; ARGB8888 for wl_shm). The
 desktop renderer walks the active surface's `wl_subcompositor` tree and applies
-`wp_viewporter` crop/scale per surface. Frame callbacks for the visible toplevel
-are delivered when a CPU frame is rendered, or when the parent presents a GPU
-dmabuf frame (`lws_gpu_frame_done()`). `--screenshot` captures the CPU canvas on
-exit/SIGUSR1 (not parent-displayed dmabuf content); `--record` writes CPU frames
-at `--record-fps`.
+`wp_viewporter` crop/scale per surface; software-imported dmabufs become normal
+`surface->image` entries. Frame callbacks and `wp_presentation` feedback for
+non-dmabuf visible tree surfaces are delivered on CPU presentation; dmabuf
+surfaces are paced by the parent GPU frame callback
+(`lws_gpu_frame_done()`), which also paces non-dmabuf underlay callbacks when a
+full-output GPU view hides the CPU canvas. `--screenshot` captures the CPU
+canvas on exit/SIGUSR1 (software-imported dmabuf included; parent-displayed GPU
+content excluded); `--record` writes CPU frames at `--record-fps`.
 
 ## Control socket
 
@@ -171,14 +191,22 @@ clients (subsurfaces, scaler, presentation, simple-shm) with pixel assertions.
 `tests/compat-smoke.sh` uses real desktop tools: wl-clipboard clipboard/primary
 round trips, foot, grim/wlr-screencopy, weston-constraints (lock/confine +
 relative motion) and weston-dnd (MOVE, data transfer + drop-area pixels), while
-asserting the Lws log has no client protocol errors. `scripts/gpu-nested-test.sh` reproduces GPU
+asserting the Lws log has no client protocol errors. `tests/dmabuf-feedback-smoke.sh`
+validates v4 default/surface feedback events and valid modifiers on headless
+software dmabuf, exercises software dmabuf import + release with a screenshot,
+runs a nested Lws B as a parent chain (A headless → B) and, when weston GL
+provides dmabuf, repeats the feedback test on the hardware path.
+`scripts/gpu-nested-test.sh` reproduces GPU
 dmabuf pass-through using a parent weston GL renderer and
 `weston-simple-dmabuf-egl` (legacy dmabuf `create` path); it needs a DRM
 render node and is run locally on GPU-capable hosts (CI has no GPU).
 `scripts/gpu-vkmark-test.sh` runs real `vkmark` through a supplied Wayland/GPU
 launcher (`LWS_WAYLAND_WRAPPER`) and asserts a hardware device (e.g. Adreno),
 no WSI/protocol errors and GPU content in the parent screenshot; this covers
-Mesa's `create_immed` path. CI runs the 569-check suite four ways:
+Mesa's `create_immed` path. `scripts/gpu-chain-test.sh` runs
+`weston → Lws A → Lws B → vkmark`, checks B receives A's v4 feedback, captures
+the parent's visible/overview/restored frames and asserts the GPU client stays
+alive across A's overview. CI runs the 569-check suite four ways:
 
 1. host, headless;
 2. host, nested (`LWS_TEST_BACKEND=nested`) inside `weston --backend=headless`;
@@ -200,15 +228,15 @@ compiled locally for development and tests (`make host`).
 ## Limitations
 
 CPU composition for DRM/headless and for all shm/UI content (no EGL/GBM
-compositor); nested dmabuf pass-through only (top-level only, parent must
-provide dmabuf v3+ and subcompositor; no direct scanout on DRM, explicit sync,
-dmabuf feedback or dmabuf subsurfaces); CPU screenshots/recording exclude
-parent-displayed GPU content; single output/window; no rotation, window
-move/resize; `xdg_popup` stub; fixed-size nested window; built-in US keymap and
-evdev input (no libinput); DRM support depends on the kernel/KMS driver (msm
-dumb/atomic/pageflip is not tested on physical Android hardware); no state
-restoration of another compositor's CRTC. Protocols not implemented: clipboard/
-DnD, IME/text-input, layer-shell, Xwayland, pointer constraints/relative
-pointer, tablet-v2, output-management, screencopy, idle-inhibit, gamma,
-foreign-toplevel.
-MD
+compositor); hardware dmabuf pass-through requires the nested backend and a
+parent with dmabuf v3/v4 + subcompositor (top-level and subsurface, multi-plane;
+DRM/headless only software-import linear RGB; no direct scanout, explicit sync,
+tiled/compressed software import); GPU subsurfaces always sit above the Lws CPU
+canvas; CPU screenshots/recording exclude parent-displayed GPU content;
+single output/window; no rotation, window move/resize; `xdg_popup` stub;
+fixed-size nested window; built-in US keymap and evdev input (no libinput); DRM
+support depends on the kernel/KMS driver (msm dumb/atomic/pageflip is not tested
+on physical Android hardware); no state restoration of another compositor's
+CRTC. Protocols not implemented: IME/text-input, layer-shell, Xwayland,
+foreign-toplevel, data-control, idle-notify, output-management, gamma,
+session-lock, export-dmabuf, tablet-v2, virtual keyboard/pointer.

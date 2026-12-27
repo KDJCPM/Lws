@@ -1,11 +1,12 @@
 # Standard display backends
 
-Lws v0.5.0 is a standard Wayland compositor. It has no SurfaceFlinger/libgui
+Lws v0.6.0 is a standard Wayland compositor. It has no SurfaceFlinger/libgui
 code, does not require root, and never stops Android services. Display output
 comes from one of three backends selected with `--backend` (or `LWS_BACKEND`).
 On top of the backends Lws exposes a set of standard protocols; in nested mode
 with a capable parent it also passes GPU clients' dmabufs through to the parent
-compositor (see [GPU/dmabuf pass-through](#gpudmabuf-pass-through-nested-only)).
+compositor, and it can itself act as the parent container for another nested
+compositor (see [GPU/dmabuf: v4 feedback, pass-through and parent chain](#gpudmabuf-v4-feedback-pass-through-and-parent-chain)).
 
 | Backend | Env / flag | Needs | Use case |
 |---|---|---|---|
@@ -20,7 +21,8 @@ Protocols exposed (everything except the core globals is optional for clients):
 | `wl_compositor`, `wl_shm`, `wl_seat`, `wl_output`, `wl_subcompositor` | 4 / 2 / 5 / 4 / 1 | core; shm formats XRGB8888/ARGB8888; subsurface tree for shm content |
 | `xdg_wm_base`, `xdg_toplevel_icon_manager_v1`, `zxdg_decoration_manager_v1` | 3 / 1 / 1 | fullscreen toplevels, icons, no server-side decorations |
 | `wp_viewporter` | 1 | source crop + destination scale for surfaces/subsurfaces (CPU composited) |
-| `zwp_linux_dmabuf_v1` | 3 | only in nested mode when the parent supports dmabuf v3+ + subcompositor |
+| `zwp_linux_dmabuf_v1` | 4 | v4 feedback; hardware pass-through when nested with a dmabuf-capable parent, otherwise linear-RGB software import |
+| `zwp_linux_dmabuf_feedback_v1` | 4 | default + per-surface feedback: format_table, main_device, tranche_target_device/formats/flags/done, done |
 | `wp_presentation` | 1 | `clock_id` (CLOCK_MONOTONIC) + presented/discarded feedback |
 | `wp_fractional_scale_manager_v1` | 1 | sends `preferred_scale` 120 (scale 1.0) |
 | `wp_cursor_shape_manager_v1` | 1 | accepts pointer shapes; software arrow remains |
@@ -124,11 +126,13 @@ Startup:
    a clear error pointing at `--no-output`/`--backend=drm`.
 2. Registry: bind `wl_compositor` (up to v4), `wl_shm` (v1),
    `xdg_wm_base` (up to v3, ping→pong), `wl_seat` (up to v7), plus optionally
-   `wl_subcompositor` (v1), `zwp_linux_dmabuf_v1` (v3) and `wp_viewporter`
-   (v1). Required globals missing → fail. Parent `zwp_linux_dmabuf_v1` format
-   and modifier events are collected during an extra roundtrip; if the parent
-   sent at least one format/modifier pair and has a subcompositor, the GPU
-   pass-through path is enabled.
+   `wl_subcompositor` (v1), `zwp_linux_dmabuf_v1` (up to v4) and
+   `wp_viewporter` (v1). Required globals missing → fail. For a v4 parent Lws
+   requests default + toplevel-surface `zwp_linux_dmabuf_feedback_v1` and
+   compiles its format table/tranches; for a v3 parent it collects legacy
+   format/modifier events (filtering `DRM_FORMAT_MOD_INVALID`) and synthesises
+   v4 feedback. If the parent has dmabuf + subcompositor and at least one valid
+   pair, the GPU pass-through path is enabled.
 3. Create `wl_surface` + `xdg_surface` + `xdg_toplevel`; set title `Lws`,
    app_id `lws`; set min/max size to `--size` (default 1080x570) so the parent
    keeps the output fixed; commit and wait (bounded 3 s) for the initial
@@ -177,101 +181,149 @@ Teardown: detach event source, destroy frame callbacks/buffers, xdg toplevel,
 xdg surface, wl_surface, seat devices, wm_base/shm/compositor/registry,
 disconnect display.
 
-## GPU/dmabuf pass-through (nested only)
+## GPU/dmabuf: v4 feedback, pass-through and parent chain
 
-Goal: a Vulkan/EGL client connected to Lws must keep using the real GPU (e.g.
-Adreno/turnip in Termux) instead of falling back to llvmpipe. Mesa's Vulkan
-Wayland WSI picks the hardware device and requires a compositor
-`zwp_linux_dmabuf_v1` **version >= 3**; without it it only has a software
-`wl_shm` path.
+Goal: a Vulkan/EGL client connected to Lws keeps using the real GPU (e.g.
+Adreno/turnip in Termux) instead of llvmpipe, and Lws itself can act as a
+dmabuf-capable parent for a nested compositor. Mesa's Vulkan Wayland WSI picks
+the hardware device and requires a compositor `zwp_linux_dmabuf_v1` **version
+>= 3**; v4 adds `zwp_linux_dmabuf_feedback_v1` so clients can allocate formats,
+modifiers and devices the compositor actually accepts.
 
-Design: the nested backend is a GPU pass-through compositor, not an EGL
-compositor. Lws keeps its CPU canvas and UI, and places the active client's
-dmabuf in a parent subsurface above that canvas:
+Lws is a pass-through/software-import compositor, not an EGL compositor. It
+keeps its CPU canvas and either forwards dmabuf surfaces to a parent compositor
+as GPU subsurfaces or, when no GPU parent exists, imports linear RGB dmabufs
+into the CPU canvas.
 
-1. Lws binds the parent's `zwp_linux_dmabuf_v1` at **v3** (the legacy
-   format/modifier event path; v4+ feedback is not used) and records every
-   `(format, modifier)` the parent advertises. Lws binds the parent's
-   `wl_subcompositor` and optional `wp_viewporter`.
-2. Lws exposes its own `zwp_linux_dmabuf_v1` **v3** to its clients, replaying
-   exactly the parent's format/modifier pairs. Mesa WSI then chooses a format,
-   modifier and plane layout the parent is known to import.
-3. Lws's server implements `zwp_linux_dmabuf_v1`/`zwp_linux_buffer_params_v1`
-   (`add`, `create`, `create_immed`, `destroy`) and creates its own `wl_buffer`
-   objects for dmabufs. A client `wl_surface.attach` of such a buffer does not
-   copy pixels: it becomes `surface->dmabuf` and the CPU image is cleared (the
-   surface still has `has_content=true` so xdg mapping works). Both the legacy
-   `create` + `created` path and the immediate `create_immed` path are
-   supported; in both cases the params object stays alive until the client
-   sends `destroy` (Mesa's WSI does `create_immed` immediately followed by
-   `destroy` — destroying it server-side in `create_immed` causes an
-   `invalid object` protocol error, fixed in v0.4.1).
-4. When the visible toplevel has a dmabuf, `lws_repaint_now()` asks the nested
-   backend to show it and skips the CPU canvas for that frame. The backend:
-   - lazily creates a parent `wl_surface` + `wl_subsurface` above the Lws
-     toplevel surface (desync, position 0,0), plus a parent `wp_viewport`
-     when available;
-   - imports the client's dmabuf with the parent's
-     `zwp_linux_dmabuf_v1.create_params` + `add` + `create_immed`, using the
-     same fd/offset/stride/modifier;
-   - attaches that parent `wl_buffer` to the GPU subsurface, optionally sets
-     the parent viewport source to the buffer size and destination to the Lws
-     output size, damages and commits;
-   - requests `wl_surface.frame` on the GPU subsurface and forwards the parent
-     frame callback to the Lws client as `lws_surface_send_frame_callbacks()`
-     and `wp_presentation` feedback. The parent's `wl_buffer.release` is
-     forwarded through `lws_dmabuf_parent_released()` as the client's
-     `wl_buffer.release`.
-5. Visibility: when the overview is open, the active window is a shm window, or
-   the window is minimized/switched away, `hide_dmabuf()` attaches `NULL` to the
-   GPU subsurface and Lws renders/presents its CPU canvas (overview, desktop,
-   cursor). The current dmabuf stays referenced and is re-imported when the GPU
-   window becomes visible again. Overview thumbnails are title/icon only, so no
-   CPU readback of GPU content is required.
-6. Parent input still targets the Lws toplevel surface (the GPU subsurface is a
-   child surface and does not take focus); Lws's own Wayland server continues
-   to forward input to its clients unchanged.
+### Protocol (server side, `src/dmabuf.c`)
 
-Ownership details (`src/dmabuf.c`):
+- `zwp_linux_dmabuf_v1` is advertised at **v4** on every backend.
+- `get_default_feedback` and `get_surface_feedback` create
+  `zwp_linux_dmabuf_feedback_v1` objects. Both send the complete event set:
+  `main_device`, `format_table` (16-byte `{format, pad, modifier}` entries in an
+  anonymous file), one or more tranches (`tranche_target_device`,
+  `tranche_flags`, `tranche_formats` 16-bit table indices, `tranche_done`) and a
+  final `done`.
+- Surface feedback is tied to its `wl_surface`: when the surface is destroyed
+  the feedback object becomes inert (no more events) but remains valid until the
+  client destroys it. `lws_dmabuf_feedback_changed()` re-sends feedback to all
+  live objects when the parent feedback changes.
+- **Valid modifiers**: `DRM_FORMAT_MOD_INVALID` is never advertised in v4
+  feedback (nor in legacy v3 modifier events); format tables and tranche indices
+  are deduplicated and only contain explicit valid modifiers. Every tranche is
+  non-empty and at least one tranche targets `main_device`.
+- Legacy clients that bind v3 receive format/modifier events for the same valid
+  pairs. Clients that still pass implicit `DRM_FORMAT_MOD_INVALID` (for example
+  `weston-simple-dmabuf-egl`) are accepted for compatibility: the implicit
+  modifier is forwarded unchanged to the parent compositor, which derives the
+  effective modifier, or attempted with a software mapping.
+- `zwp_linux_buffer_params_v1.add` stores one fd per plane (up to 4) and rejects
+  mismatched modifiers; `create` and `create_immed` validate dimensions, flags,
+  planes, format and modifier. The params object stays alive until the client
+  destroys it (the v0.4.1 `create_immed` fix).
+- Feedback source:
+  - nested hardware: compiled from the parent's v4 feedback (parent v3:
+    synthesised from valid legacy pairs; main device = parent's main device or
+    the machine's first `/dev/dri/renderD*`);
+  - no hardware parent (DRM/headless/non-dmabuf parent): a synthetic tranche
+    with `ARGB8888`, `XRGB8888`, `ABGR8888`, `XBGR8888` at
+    `DRM_FORMAT_MOD_LINEAR` and main/target device from a render node if
+    present (else 0).
+
+### Nested hardware pass-through (`src/wayland_backend.c`)
+
+1. Lws binds the parent's `zwp_linux_dmabuf_v1` at **v4** when available (else
+   v3), its `wl_subcompositor` and optional `wp_viewporter`. For v4 it requests
+   default feedback at bind and toplevel-surface feedback after creating its own
+   `wl_surface`, compiling both and preferring the surface feedback.
+2. Lws exposes its own v4 feedback built from the parent's main device,
+   tranches, flags and valid formats/modifiers. A parent-chain
+   `weston(v3) → Lws A(v4) → Lws B(v4) → GPU client` therefore preserves
+   feedback all the way down.
+3. Every visible dmabuf surface in the active window tree is forwarded
+   independently: top-levels and recursive subsurface descendants, with
+   per-surface position, destination size and viewport source crop. For each
+   surface the backend creates a parent `wl_surface` + `wl_subsurface` above the
+   Lws toplevel (desync, stacking order matched to the surface tree), imports
+   the client's dmabuf with the parent's `zwp_linux_dmabuf_v1.create_params` +
+   `add` (one fd per plane) + `create_immed`, sets the parent `wp_viewport`
+   source/destination when available, damages and commits.
+4. Parent `wl_surface.frame` callbacks are requested per GPU view and forwarded
+   to the corresponding Lws surface (`lws_gpu_frame_done()`), which releases
+   client frame callbacks and `wp_presentation` feedback for that surface. Non-
+   dmabuf CPU surfaces under a full-output GPU view are paced from the same
+   parent frame. Parent `wl_buffer.release` is forwarded through
+   `lws_dmabuf_parent_released()` as the client's `wl_buffer.release`.
+5. Visibility: when the overview is open or the window is hidden, the backend
+   reconciles the view list to empty (detaches and destroys parent GPU views)
+   and Lws renders/presents its CPU canvas. Removed views destroy their frame
+   callback, so no callback can reach a freed surface; surface destruction also
+   calls `dmabuf_surface_gone` to drop any view before the structure is freed.
+6. CPU underlay: because parent GPU subsurfaces are always above the Lws
+   toplevel surface, a GPU view covering the whole output marks the CPU canvas
+   as fully hidden and `lws_repaint_now()` skips the CPU render/present for that
+   frame. This is what makes the nested chain fast (shm window carrying a
+   fullscreen GPU subsurface). If any GPU view fails to import, Lws falls back
+   to presenting the CPU canvas.
+7. Parent input still targets the Lws toplevel surface; input routing is
+   unchanged.
+
+### Software fallback (`src/surface.c`, `src/dmabuf.c`)
+
+When no parent GPU pass-through is active (DRM, headless, or a parent without
+dmabuf), Lws still exposes v4 feedback for linear 32-bit RGB and imports a
+single-plane dmabuf into the CPU canvas:
+
+- `mmap(PROT_READ, MAP_SHARED)` the client fd, convert
+  `ARGB8888`/`XRGB8888`/`ABGR8888`/`XBGR8888` to Lws `0xAABBGGRR` order, apply
+  `wl_surface.set_buffer_transform`, replace `surface->image`, and release the
+  client buffer immediately after copying.
+- Bounds are validated (dimensions, pixels, stride, offset and mapping size);
+  tiled/compressed/YUV formats and multi-plane buffers are rejected by the
+  software importer (the hardware pass-through path handles multi-plane).
+- This makes Lws a usable nested-compositor parent on every backend: for example
+  headless A → nested Lws B → GPU client with LINEAR dmabufs is displayed by A
+  through software import and covered by `tests/dmabuf-feedback-smoke.sh`.
+
+### Ownership details
 
 - A dmabuf `wl_buffer` is released to the client only when it is no longer the
-  surface's current buffer **and** no parent import is outstanding. The current
-  buffer's release is held so it can be re-shown after overview/minimize
-  without the client overwriting it.
-- When a client re-attaches a previously released buffer, its release state is
-  reset (the next release is forwarded again).
-- `backend_uses`/`refs` keep the dmabuf object and its fd alive while the parent
-  still owns an imported wl_buffer; parent release callbacks may arrive
-  asynchronously.
-- Teardown order: Lws destroys clients/surfaces, then dmabuf objects, then the
-  backend destroys parent proxies/imports without touching already-released
-  dmabuf objects.
+  surface's current buffer (or software import has copied it) **and** no parent
+  import is outstanding.
+- Re-attaching a released buffer resets its release state.
+- `backend_uses`/`refs` keep the dmabuf object and its fds alive while the parent
+  still owns an imported wl_buffer; release callbacks may arrive asynchronously.
+- Teardown order: clients/surfaces are destroyed first (dropping GPU views),
+  then dmabuf objects, then the backend destroys parent proxies/imports without
+  touching already-released dmabuf objects.
 
-Scope and caveats:
+### Scope, caveats and evidence
 
-- GPU pass-through requires a parent with `zwp_linux_dmabuf_v1` v3+ **and**
-  `wl_subcompositor` (labwc/KWin/weston satisfy this). If the parent lacks
-  either, Lws does not advertise dmabuf; clients use `wl_shm`/software.
-- Only **top-level** dmabuf surfaces are passed through. A dmabuf attached to a
-  `wl_subsurface` is not displayed (shm subsurfaces are composited by the CPU
-  renderer, including viewporter crop/scale).
-- Only legacy format/modifier advertisement (dmabuf v3) is supported. Dmabuf
-  feedback (v4+), explicit sync, and plane compression layouts with distinct
-  per-plane fds are not implemented; Mesa WSI uses a single shared fd for all
-  planes, which is what Lws preserves.
-- Lws's CPU `--screenshot`/`--record` paths capture the CPU canvas, so a frame
-  currently displayed via the parent GPU subsurface is not included. Enter the
-  overview (or use a shm client) when capturing.
-- Direct DRM/KMS and headless backends do not expose dmabuf; they remain
-  software-composited (dumb buffers + wl_shm).
-- The parent's GPU import must succeed (same GPU/modifier set); Lws logs a
-  warning and returns to the CPU path if `create_immed` fails.
-- Verified in the container with **Adreno 829 + Mesa 27 turnip** (Mesa's
-  `create_immed` path) using `vkmark` through Lws: `Device Name: Adreno (TM)
-  829`, ~10k-12k FPS, and the parent compositor displays the rendered frame;
-  see [VERIFICATION.md](VERIFICATION.md) and `scripts/gpu-vkmark-test.sh`.
-  `scripts/gpu-nested-test.sh` covers the legacy `create` path with
-  `weston-simple-dmabuf-egl` on a parent weston GL renderer.
+- Hardware pass-through requires a parent with `zwp_linux_dmabuf_v1` v3/v4 and
+  `wl_subcompositor`; v4 feedback is forwarded/compiled, v3 parents get
+  synthesised v4 feedback with valid explicit modifiers. Without a GPU parent,
+  only linear single-plane RGB dmabufs can be software-imported.
+- GPU subsurfaces always render above the Lws CPU canvas; CPU content above a
+  GPU subsurface in stacking order is not supported. A full-output GPU view
+  hides the CPU underlay.
+- Lws's CPU `--screenshot`/`--record` captures software-imported dmabuf content,
+  but not frames displayed directly by a parent GPU compositor. Use the parent's
+  screenshot tool or the overview for hardware GPU frames.
+- Verified in the container with **Adreno 829 + Mesa 27 turnip**:
+  - direct `weston(v3) → Lws A(v4) → vkmark`: v4 feedback (38 valid LINEAR
+    format/modifier pairs), `Adreno (TM) 829`, ~10k-11k FPS
+    (`scripts/gpu-vkmark-test.sh`);
+  - `weston → Lws A → Lws B → vkmark`: B receives A's v4 feedback, A forwards
+    B's dmabuf subsurface to weston, A overview hides/restores the GPU frame
+    (`scripts/gpu-chain-test.sh`);
+  - legacy `weston-simple-dmabuf-egl` binding v3 with implicit modifier still
+    works through direct and two-level Lws chains;
+  - headless `vkmark` via software import (~800 FPS) and headless A → nested B →
+    test client (`tests/dmabuf-feedback-smoke.sh`, CI).
+- Not implemented: direct KMS scan-out of dmabufs, explicit sync
+  (`wp_linux_drm_syncobj_v1`), dmabuf compression/tiled software import,
+  multi-plane software import, and arbitrary client-driven tranche reordering
+  (parent feedback is forwarded as-is).
 
 ## Headless backend
 
@@ -292,8 +344,9 @@ server, control socket, screenshots and recording are fully functional.
 - **`wp_viewporter`** (`src/viewporter.c`): per-surface viewport with
   double-buffered `set_source` (crop, fixed-point) and `set_destination`
   (scale). The CPU tree renderer crops/resamples via bilinear filtering. For
-  dmabuf top-levels the parent viewporter scales the full buffer to the output
-  (client viewport on dmabuf is not forwarded).
+  forwarded dmabuf surfaces the same committed source/destination viewport is
+  applied to the corresponding parent GPU subsurface (top-level dmabufs fill
+  the Lws output).
 - **`wp_presentation`** (`src/extra_protocols.c`): `clock_id` CLOCK_MONOTONIC
   on bind; `feedback` objects get `presented` with timestamps, 60 ms refresh,
   frame sequence, or `discarded` when the surface is hidden/destroyed. For GPU
@@ -391,10 +444,12 @@ bin/lws
   no hardware cursor/overlay; high resolutions/refresh rates and shm/UI
   composition are CPU-heavy. Only nested dmabuf clients bypass CPU composition
   (via the parent compositor).
-- **GPU scope**: nested only, top-level only, parent must expose dmabuf v3+
-  and subcompositor; no dmabuf on DRM/headless, no direct scanout, no explicit
-  sync, no dmabuf feedback, no dmabuf subsurfaces; CPU screenshots/recording
-  exclude parent-displayed GPU content.
+- **GPU/dmabuf scope**: hardware pass-through needs the nested backend and a
+  parent with dmabuf v3/v4 + subcompositor; top-level and subsurface dmabufs,
+  multi-plane/multi-fd and v4 feedback are supported. DRM/headless expose only
+  the linear-RGB software import path. No direct scan-out, no explicit sync,
+  no tiled/compressed/YUV software import; CPU screenshots exclude
+  parent-displayed GPU content.
 - **DRM driver differences**: dumb buffers, atomic KMS and page flip support
   varies on Android msm/vendor kernels. Lws uses standard libdrm APIs and logs
   each step; unsupported dumb buffers or atomic are reported (legacy fallback

@@ -23,13 +23,15 @@ Lws **不要求 root**，不会停止 SurfaceFlinger/composer，也不依赖 And
 
 仓库：<https://github.com/KDJCPM/Lws>  
 作者：<https://github.com/KDJCPM>  
-发布：[v0.5.0](https://github.com/KDJCPM/Lws/releases/tag/v0.5.0) · CI：[Actions](https://github.com/KDJCPM/Lws/actions)
+发布：[v0.6.0](https://github.com/KDJCPM/Lws/releases/tag/v0.6.0) · CI：[Actions](https://github.com/KDJCPM/Lws/actions)
 
-> **v0.5.0**：补齐 `wl_data_device_manager` 剪贴板/拖放、primary selection、
-> pointer constraints / relative pointer、键盘快捷键与 idle inhibit、`wlr-screencopy`
-> 等协议，并在 `liblws.so` 内实现，不增加外部依赖；`foot` 不再报
-> “no clipboard available”，`wl-copy`/`wl-paste`、`weston-dnd`、`weston-constraints`、
-> `grim` 均已实跑通过。保留 v0.4.1 的 Adreno 829 `vkmark` 硬件渲染能力。
+> **v0.6.0**：`zwp_linux_dmabuf_v1` 升至 **v4**，完整实现
+> `zwp_linux_dmabuf_feedback_v1`（default + per-surface feedback、format table、
+> main/target device、tranches、flags；只广告有效显式 modifier）；dmabuf 支持
+> 顶层/子表面、多 plane/多 fd、legacy 隐式 modifier 兼容；无 GPU 父合成器时对
+> linear RGB dmabuf 做 CPU 导入，使 Lws 无论 DRM/headless 还是嵌套模式都能作为
+> 嵌套合成器的**父容器**，并在 `weston → Lws A → Lws B → vkmark` 链路中继续
+> 使用 Adreno 829 硬件渲染（父链截图见下文）。
 
 ![最近任务界面](docs/screenshot.png)
 
@@ -40,6 +42,24 @@ Lws **不要求 root**，不会停止 SurfaceFlinger/composer，也不依赖 And
 | 拖放（wl_data_device_manager） | 截屏（wlr-screencopy / grim） |
 |---|---|
 | ![拖放](docs/screenshot-dnd.png) | ![截屏](docs/screenshot-screencopy.png) |
+
+**v0.6.0 dmabuf v4 feedback 与 Lws 作为嵌套合成器父容器**：
+
+- `weston → Lws A → Lws B → vkmark`：A 把 B 的 dmabuf 子表面继续转发给
+  weston，父链仍由 Adreno 829 渲染；A 的 `Ctrl+End` 概览会隐藏 GPU 子表面
+  （`Enter` 后恢复，客户端保持运行）：
+
+| 父链中的 GPU 画面（vkmark） | Lws A 概览（GPU 隐藏） |
+|---|---|
+| ![父链 GPU](docs/screenshot-chain-visible.png) | ![父链概览](docs/screenshot-chain-overview.png) |
+
+- `--no-output` / DRM 等无 GPU 父合成器时，Lws 暴露 linear RGB dmabuf v4
+  feedback，把 dmabuf 软件导入 CPU canvas；此时 Lws 仍可作父容器（A headless →
+  B nested → vkmark 或测试客户端）：
+
+| headless 软件导入 vkmark（v4 feedback） | headless A → nested B（dmabuf 测试图） |
+|---|---|
+| ![软件 dmabuf](docs/screenshot-soft-dmabuf.png) | ![软件父链](docs/screenshot-soft-chain.png) |
 
 | 真实图标与首字母回退 | 滚动与选中 |
 |---|---|
@@ -83,20 +103,30 @@ Lws **不要求 root**，不会停止 SurfaceFlinger/composer，也不依赖 And
     buffer release 与合并；父合成器的键盘、指针、滚轮、触摸事件转发到 Lws
     的 seat。父连接与 Lws 自己的 Wayland server 共用一个 `wl_event_loop`，
     不阻塞子合成器。
-  - **GPU/dmabuf 直通（嵌套）**：父合成器提供 `zwp_linux_dmabuf_v1`（v3+）与
-    `wl_subcompositor` 时，Lws 把父合成器支持的 format/modifier 集合暴露给
-    客户端，并在父合成器里创建一个位于 CPU canvas 之上的 GPU 子表面；客户端
-    提交的 dmabuf 由 Lws 重新以父 `zwp_linux_dmabuf_v1` 导入并直接显示，零拷贝、
-    不经过 CPU 读回。父帧回调驱动客户端 frame callback，父 buffer release 驱动
-    客户端 buffer release；概览/切换/最小化时 GPU 子表面自动隐藏并显示 CPU UI。
-    客户端因此可以继续使用 Adreno/turnip 等硬件渲染（如 `vkmark`、EGL/GBM 应用），
-    而不是回退到 llvmpipe。
+  - **完整 dmabuf（嵌套直通 + 软件回退 + 父容器）**：
+    - 父合成器提供 `zwp_linux_dmabuf_v1`（v3 或 v4）与 `wl_subcompositor` 时，
+      Lws 以 **v4** 绑定父合成器：父为 v4 时转发其 default/surface feedback、
+      main/target device、tranches、format table 与 flags；父只有 v3 时收集
+      format/modifier（过滤 `DRM_FORMAT_MOD_INVALID`），合成自身 v4 feedback
+      （main device 取父反馈或本机 render node）。Lws 对自己客户端暴露
+      `zwp_linux_dmabuf_v1` v4 + `zwp_linux_dmabuf_feedback_v1` 全套事件。
+    - 客户端 dmabuf 可以是顶层或递归子表面（含多 plane / 每 plane 独立 fd）；Lws
+      在父合成器里按表面树为每个可见 dmabuf 创建/定位/裁剪缩放的 GPU 子表面，
+      零拷贝显示；父帧回调驱动对应表面的 frame callback，父 buffer release 转发
+      为客户端 release；概览/切换/最小化时隐藏全部 GPU 子表面。父链
+      `weston → Lws A → Lws B → vkmark` 可继续使用 Adreno/turnip 硬件渲染。
+    - 无 GPU 父合成器（DRM、headless、父不支持 dmabuf）时，Lws 仍暴露 v4 +
+      feedback，但只广告 `DRM_FORMAT_MOD_LINEAR` 的 32 位 RGB 格式，并把 dmabuf
+      通过 `mmap` 软件导入 CPU canvas；因此 Lws 在任何后端都能作为嵌套合成器的
+      父容器（GPU tiled/压缩/YUV dmabuf 仍需真实 GPU 父合成器）。
   - **Headless**：无显示、无 root、无 DRM；完整 Wayland server + 控制 socket +
     PNG 截图/录制。
 - **扩展协议**（除核心 `wl_compositor`/`wl_shm`/`wl_seat`/`wl_output`/
   `xdg_wm_base`/`xdg_toplevel_icon_v1`/`zxdg_decoration_manager_v1` 外）：
   - `wl_subcompositor`（递归子表面、位置、z 序、同步/异步；shm 内容参与 CPU 合成）；
-  - `zwp_linux_dmabuf_v1` v3（嵌套且有 GPU 父合成器时；顶层 dmabuf 直通）；
+  - `zwp_linux_dmabuf_v1` **v4** + `zwp_linux_dmabuf_feedback_v1`（default 与
+    per-surface feedback；format table、main/target device、tranches、flags；
+    仅广告有效显式 modifier；嵌套 GPU 直通与无 GPU 时的 linear RGB 软件导入）；
   - `wp_viewporter`（`set_source` 裁剪、`set_destination` 缩放，子表面/父表面均支持）；
   - `wp_presentation`（clock id + presented/discarded feedback）；
   - `wp_fractional_scale_manager_v1`（preferred_scale 120）；
@@ -112,8 +142,9 @@ Lws **不要求 root**，不会停止 SurfaceFlinger/composer，也不依赖 And
     聚焦客户端，不再打开最近任务）与 `zwp_idle_inhibit_manager_v1`；
   - `zwlr_screencopy_manager_v1` v3（`grim` 等；按需合成 CPU canvas，支持
     region/copy_with_damage；不包含父合成器直接显示的 GPU 子表面）。
-  可用 `wayland-info` 查看完整列表（headless 当前 24 个 interface；嵌套且父支持
-  dmabuf 时另有 `zwp_linux_dmabuf_v1`）。
+  可用 `wayland-info` 查看完整列表（当前 **25 个 interface**，含
+  `zwp_linux_dmabuf_v1` v4 + feedback；嵌套 GPU 直通时反馈来自父合成器，无 GPU
+  父合成器时为 linear RGB 软件导入反馈）。
 - **全屏、无装饰窗口模型**：每个 `xdg_toplevel` 铺满整个 output；无标题栏、
   无桌面任务栏；新窗口最小化旧窗口。
 - **最近任务**：`Ctrl+End` 立即进入，无动画；4 列网格、圆形图标、标题、右上角
@@ -172,7 +203,7 @@ bin/lws
 
 ```sh
 # 解压 Linux ARM64 或 Android 10 ARM64 包
-tar -xzf lws-v0.5.0-linux-arm64.tar.gz
+tar -xzf lws-v0.6.0-linux-arm64.tar.gz
 
 # 方式一：环境变量（类似 WLR_BACKENDS=wayland）
 LWS_BACKEND=wayland ./lws/bin/lws
@@ -188,7 +219,7 @@ LWS_BACKEND=wayland ./lws/bin/lws
 `wayland-0` 冲突）：
 
 ```
-Lws 0.5.0 wayland 1080x570
+Lws 0.6.0 wayland 1080x570
 Wayland socket: /run/user/1000/lws-0
 ```
 
@@ -210,16 +241,24 @@ WAYLAND_DISPLAY=wayland-1 foot
 - 鼠标/键盘/触摸由父合成器转发；Lws 内部 `Ctrl+End`、最近任务、输入法无关的
   快捷键与 DRM/headless 完全一致。嵌套模式默认**不**打开 `/dev/input`，只有显式
   `--evdev` 才会。
-- **GPU 客户端加速**：父合成器（labwc/KWin/weston 等）支持 `zwp_linux_dmabuf_v1`
-  与 `wl_subcompositor` 时，连接 `lws-0` 的 Vulkan/EGL/GBM 客户端会使用硬件 GPU
-  （例如 Termux 上的 Adreno/turnip），而不是 llvmpipe。启动时会看到：
+- **GPU 客户端加速与父容器**：父合成器（labwc/KWin/weston 等）支持
+  `zwp_linux_dmabuf_v1`（v3 或 v4）与 `wl_subcompositor` 时，连接 `lws-0` 的
+  Vulkan/EGL/GBM 客户端会使用硬件 GPU（例如 Termux 上的 Adreno/turnip），而不是
+  llvmpipe。启动时会看到：
   ```
-  lws: wayland: GPU dmabuf pass-through ready (N format/modifier combinations)
-  lws: dmabuf: zwp_linux_dmabuf_v1 v3 exposed (...)
+  lws: wayland: GPU dmabuf pass-through ready (v4 feedback: N valid format/modifier combinations, T tranches)
+  lws: dmabuf: zwp_linux_dmabuf_v1 v4 + feedback exposed (...)
   ```
-  若父合成器不提供 dmabuf，Lws 只暴露 `wl_shm`，客户端按标准回退到软件渲染。
-  注意：Lws 的 `--screenshot`/`--record` 是 CPU canvas 截图，不包含正在由父合成器
-  直接显示的 dmabuf GPU 画面；概览/切换时 GPU 画面会隐藏，退出概览后恢复。
+  Lws 自身也可作为嵌套合成器的父容器：例如 `weston → Lws A → Lws B → vkmark`，
+  A 会继续把 B 的 dmabuf 子表面转发给 weston，并把父 feedback（或 v3 父合成的
+  v4 feedback）传给 B。父只有 v3 时，A 会过滤 `DRM_FORMAT_MOD_INVALID` 并合成
+  合法的 v4 feedback（main device 取本机 render node）。
+  若父合成器不提供 dmabuf，或运行在 DRM/headless，Lws 暴露 v4 feedback 的
+  linear 32 位 RGB 格式并 `mmap` 软件导入 CPU canvas；客户端（如 `weston-simple-dmabuf-egl`/
+  `vkmark` 使用 LINEAR 分配时）仍可通过 dmabuf 工作，且 Lws 仍可做嵌套父容器。
+  注意：`--screenshot`/`--record` 是 CPU canvas 截图：**软件导入**的 dmabuf 会被
+  包含；由父合成器直接显示的 GPU dmabuf 不包含。概览/切换时 GPU 画面会隐藏，
+  退出概览后恢复。
 - 无需 root、无需 `/dev/dri`、无需停止任何系统服务；在 Android 10 上只要有可用的
   父 Wayland 合成器（例如 Linux 容器/Chroot 里的 labwc/KWin/weston），这个包就能
   直接运行。
@@ -254,10 +293,12 @@ VM 上，只要 `/dev/dri/card*` 可访问且空闲即可直接运行。
 `--size` 在 DRM 后端被忽略（尺寸由 KMS mode 决定）。`--drm-mode` 支持 `WxH` 或
 `WxH@R`；不指定时使用 connector 的 preferred mode。
 
-> GPU/dmabuf 直通目前只在**嵌套 Wayland** 后端启用（复用父合成器的 GPU 导入与
-> 显示）。DRM 后端仍是 CPU 软件合成 + dumb buffer，只向客户端暴露 `wl_shm`；
-> headless 同样只有 `wl_shm`。直接 DRM 上的客户端 GPU 渲染/直扫（direct
-> scanout）尚未实现，见[限制](#限制)。
+> 硬件 GPU 直通（零拷贝）目前只在**嵌套 Wayland** 后端、且父合成器支持 dmabuf
+> 时启用（复用父合成器的 GPU 导入与显示）。DRM 后端仍是 CPU 软件合成 + dumb
+> buffer；DRM/headless 会暴露 dmabuf v4 feedback 的 linear RGB 格式并软件导入
+> 到 CPU canvas（不支持 tiled/压缩/YUV dmabuf）；客户端仍可使用 LINEAR dmabuf
+> 并让 Lws 作嵌套父容器。直接 DRM 上的 GPU 渲染/直扫（direct scanout）尚未实现，
+> 见[限制](#限制)。
 
 ### Headless（离屏/截图/录屏/CI）
 
@@ -367,9 +408,9 @@ v0.2.0 通过 `libgui.so` 的私有 ABI 在 SurfaceFlinger 里创建 root layer�
 （`make check` 跑 569 项套件）：
 
 - **Android 10 ARM64**（`debian:trixie` + Android NDK r27c）：
-  `make android` → `dist/lws-v0.5.0-android10-arm64.tar.gz`；
+  `make android` → `dist/lws-v0.6.0-android10-arm64.tar.gz`；
 - **Linux ARM64**（`debian:bookworm` + `gcc-aarch64-linux-gnu`，glibc 2.36 基线）：
-  `make linux` → `dist/lws-v0.5.0-linux-arm64.tar.gz`；
+  `make linux` → `dist/lws-v0.6.0-linux-arm64.tar.gz`；
 - **Host x86-64**（测试用）：`make host` → `output/host/lws/`；
 - 两个包都走 `scripts/verify-package.sh`：AArch64 ELF、RUNPATH
   `$ORIGIN/../lib`、非系统 `NEEDED` 全部在 `lib/`、包内无 Java/Android 显示库。
@@ -397,8 +438,8 @@ CI 测试 job 对同一份代码跑四遍完整套件（每次 **569 项检查**
 
 同一测试 job 还运行 **协议冒烟测试**（`tests/protocol-smoke.sh`）：
 
-- `wayland-info` 检查 24 个 global（含新增的剪贴板、primary、pointer constraints、
-  relative pointer、快捷键/idle inhibit、screencopy）；
+- `wayland-info` 检查 **25 个 global**（含 dmabuf v4、剪贴板、primary、pointer
+  constraints、relative pointer、快捷键/idle inhibit、screencopy）；
 - `tests/test-protocols`：`wp_fractional_scale`、`wp_single_pixel_buffer`、
   `wp_content_type`、`wp_tearing_control`、`wp_cursor_shape`、
   `xdg_activation`、`wp_presentation`、`wl_subcompositor` + `wp_viewporter`
@@ -415,6 +456,20 @@ CI 测试 job 对同一份代码跑四遍完整套件（每次 **569 项检查**
 - `weston-constraints` 产生 confine/lock 与 relative_motion；
 - `weston-dnd` 完成一次 MOVE 拖放（数据面 + 截图落点断言）；
 - 全程断言 Lws 日志无 `error in client communication`/`invalid object`。
+
+同一 job 还运行 **dmabuf v4 feedback / 父容器冒烟**（`tests/dmabuf-feedback-smoke.sh`）：
+
+- headless（软件 dmabuf）：`test-dmabuf-feedback` 校验 default + per-surface
+  feedback 全套事件、format table、tranches、flags、main device 与**无
+  `DRM_FORMAT_MOD_INVALID`**；`test-dmabuf-sw` 用 LINEAR ARGB8888 dmabuf 画四色
+  象限，截图逐点断言并验证 buffer release；
+- headless Lws A 作为父容器：嵌套 Lws B 绑定 A 的 v4 feedback，转发 dmabuf，A
+  软件导入后截图四色象限正确；
+- 若宿主有 GL/dmabuf 父合成器（weston GL）：再跑一遍嵌套硬件 feedback
+  （38 个有效 format/modifier，main device 为 render node），无 GPU 环境干净
+  SKIP；
+- 本地 GPU 另有 `scripts/gpu-chain-test.sh`：`weston → Lws A → Lws B → vkmark`
+  硬件链路、A 概览隐藏/恢复（父截图 + 客户端存活断言）。
 
 另有 **DRM/KMS VM 冒烟**（QEMU virtio-gpu）和本地可复现的 **GPU 嵌套直通测试**：
 
@@ -436,13 +491,22 @@ Wayland、GPU/dmabuf 直通、协议和后端依赖链的设计见
   Lws 自身 UI（最近任务、光标、时钟）也始终是 CPU 合成；高分辨率高刷新率和大面积
   动画会很吃 CPU。只有嵌套模式下、父合成器支持 dmabuf 时，客户端 dmabuf 画面才
   绕过 CPU 合成。没有硬件光标平面/overlay，没有 EGL/GL 合成器。
-- **GPU/dmabuf 范围**：仅嵌套后端、仅顶层表面；dmabuf 子表面（例如视频/浏览器
-  的 dmabuf 子表面）未支持；需要父合成器提供 `zwp_linux_dmabuf_v1` v3+ 与
-  `wl_subcompositor`；父不提供时客户端回退 `wl_shm`。已在容器内用 Adreno 829 +
-  Mesa 27 turnip 实测 `vkmark`（`create_immed`）和 `weston-simple-dmabuf-egl`
-  （`create`）；直接 DRM 后端的 dmabuf/direct scanout、显式同步
-  （`wp_linux_drm_syncobj_v1`）、dmabuf feedback v4+ 未实现。`--screenshot`/
-  `--record` 不包含父合成器直接显示的 GPU 内容。
+- **dmabuf 范围与边界**：
+  - 嵌套且有 dmabuf 父合成器：顶层与子表面 dmabuf 均直通；多 plane/多 fd 按
+    plane 转发；反馈事件透传/合成 v4；父帧回调按 dmabuf 表面分发。
+  - 无 GPU 父合成器（DRM/headless/父不支持）：暴露 v4 feedback 的 linear 32 位
+    RGB 格式并 `mmap` 软件导入；tiled/压缩/YUV dmabuf 不支持软件导入；多 plane
+    dmabuf 仅在 GPU 直通路径支持。
+  - 旧客户端（如 `weston-simple-dmabuf-egl`，绑定 v3 并发送
+    `DRM_FORMAT_MOD_INVALID`）仍兼容：隐式 modifier 会原样转发给父合成器或尝试
+    软件映射；v4 feedback 本身只广告有效显式 modifier。
+  - 若某个 dmabuf 子表面覆盖整个 output，Lws 可跳过被完全遮挡的 CPU underlay；
+    CPU 内容绘制在 GPU 子表面**之上**的任意叠放顺序不支持（GPU 子表面始终位于
+    Lws CPU canvas 之上）。
+  - 未实现：直接 DRM scanout、显式同步（`wp_linux_drm_syncobj_v1`）、
+    `wp_linux_dmabuf_feedback_v1` 的客户端自定义 tranche 重排（仅转发父反馈）、
+    dmabuf 子表面的 CPU 合成回退。`--screenshot`/`--record` 不包含父合成器直接
+    显示的 GPU 内容；headless 软件导入的 dmabuf 属于 CPU canvas，会被截图。
 - **DRM 私有硬件差异**：Android 手机的 KMS 驱动（如 msm）对 dumb buffer / atomic
   / page flip 的支持因内核/厂商而异；Lws 使用标准 libdrm 接口，并在失败时打印
   具体步骤。真机接管前建议先用 `--no-output` 验证 Lws，再在 Linux VM 或已交接

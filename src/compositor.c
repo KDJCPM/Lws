@@ -96,6 +96,64 @@ void lws_schedule_repaint(struct lws *lws) {
     lws->repaint_pending = false;
 }
 
+#define LWS_MAX_DMABUF_VIEWS 32
+
+/* Collect visible dmabuf surfaces (top-level and descendants, bottom first)
+ * into output-space views and note whether any visible surface needs CPU
+ * compositing. */
+static void collect_visible_dmabufs(struct lws *lws, struct lws_surface *surface,
+                                    int ox, int oy, bool is_top,
+                                    struct lws_dmabuf_view *views,
+                                    size_t *nviews, bool *has_cpu,
+                                    int depth) {
+  if (!lws || !surface || surface->destroyed || depth > 16)
+    return;
+  if (surface->dmabuf && surface->dmabuf->nplanes > 0 && surface->dmabuf->fds[0] >= 0) {
+    if (*nviews < LWS_MAX_DMABUF_VIEWS) {
+      struct lws_dmabuf_buffer *b = surface->dmabuf;
+      struct lws_dmabuf_view *v = &views[(*nviews)++];
+      memset(v, 0, sizeof(*v));
+      v->surface = surface;
+      v->buffer = b;
+      v->x = ox;
+      v->y = oy;
+      if (is_top) {
+        v->width = lws->output.width;
+        v->height = lws->output.height;
+      } else {
+        lws_viewport_size(surface, b->width, b->height, &v->width, &v->height);
+      }
+      lws_viewport_source(surface, b->width, b->height, &v->source_x,
+                          &v->source_y, &v->source_width, &v->source_height);
+    }
+  } else if (surface->image || surface->has_content) {
+    *has_cpu = true;
+  }
+  struct lws_subsurface *sub;
+  wl_list_for_each(sub, &surface->children, link) {
+    struct lws_surface *child = sub->surface;
+    if (!child)
+      continue;
+    collect_visible_dmabufs(lws, child, ox + sub->x, oy + sub->y, false,
+                            views, nviews, has_cpu, depth + 1);
+  }
+}
+
+/* CPU-frame callbacks/presentation feedback for every non-dmabuf surface in
+ * the visible tree. dmabuf surfaces are paced by the parent GPU frame
+ * callback (lws_gpu_frame_done) instead. */
+static void present_cpu_tree(struct lws *lws, struct lws_surface *surface) {
+  if (!lws || !surface || surface->destroyed)
+    return;
+  if (!surface->dmabuf) {
+    lws_surface_send_frame_callbacks(surface);
+    lws_extra_present(lws, surface);
+  }
+  struct lws_subsurface *sub;
+  wl_list_for_each(sub, &surface->children, link)
+      present_cpu_tree(lws, sub->surface);
+}
+
 void lws_repaint_now(struct lws *lws) {
   if (!lws || !lws->output.pixels || lws->output.width <= 0 ||
       lws->output.height <= 0 || lws->output.stride <= 0)
@@ -109,38 +167,54 @@ void lws_repaint_now(struct lws *lws) {
   }
   lws->repaint_pending = false;
 
-  /* GPU pass-through: when the visible window has a dmabuf buffer and the
-   * backend can hand it to the parent compositor/display, show it directly
-   * (zero-copy) and skip the CPU canvas for this frame. The CPU canvas is
-   * still composed for overview, shm clients, screenshots and recording. */
   struct lws_surface *visible = NULL;
   if (!lws->overview && lws->active && lws->active->mapped &&
       !lws->active->dead && lws->active->surface)
     visible = lws->active->surface;
-  bool gpu_direct = false;
-  if (lws->backend && lws->backend->show_dmabuf) {
-    if (visible && visible->dmabuf)
-      gpu_direct =
-          lws->backend->show_dmabuf(lws->backend, visible, visible->dmabuf);
-    else if (lws->backend->hide_dmabuf)
-      lws->backend->hide_dmabuf(lws->backend);
-  }
 
-  if (!gpu_direct)
+  /* GPU pass-through: forward every visible dmabuf surface (top-level or
+   * subsurface) to the parent compositor. This is what lets another nested
+   * compositor run inside Lws and still reach the GPU through the chain. */
+  struct lws_dmabuf_view views[LWS_MAX_DMABUF_VIEWS];
+  size_t nviews = 0;
+  bool has_cpu_child = false;
+  if (visible)
+    collect_visible_dmabufs(lws, visible, 0, 0, true, views, &nviews,
+                            &has_cpu_child, 0);
+  /* GPU subsurfaces are always above the parent CPU surface. If a dmabuf view
+   * covers the whole output, the CPU canvas is completely hidden, so skip CPU
+   * composition even when the top-level itself is a shm window (this is the
+   * common nested-compositor chain: a shm window carrying a fullscreen GPU
+   * subsurface). */
+  bool full_cover = false;
+  for (size_t i = 0; i < nviews; i++) {
+    const struct lws_dmabuf_view *v = &views[i];
+    if (v->x <= 0 && v->y <= 0 && v->x + v->width >= lws->output.width &&
+        v->y + v->height >= lws->output.height) {
+      full_cover = true;
+      break;
+    }
+  }
+  bool need_cpu = !visible || !visible->dmabuf || has_cpu_child;
+  if (full_cover)
+    need_cpu = false;
+  bool sync_ok = true;
+  if (lws->backend && lws->backend->sync_dmabufs)
+    sync_ok = lws->backend->sync_dmabufs(lws->backend,
+                                         nviews ? views : NULL, nviews);
+  if (!sync_ok)
+    need_cpu = true;
+
+  if (need_cpu) {
     lws_render_frame(lws);
-
-  if (!gpu_direct) {
-    /* CPU path: frame callbacks for the visible window are delivered with the
-     * frame. render.c renders the frame; core owns the wl_surface callback
-     * plumbing. */
     if (visible)
-      lws_surface_send_frame_callbacks(visible);
+      present_cpu_tree(lws, visible);
+    else
+      lws_extra_present(lws, NULL);
     lws_output_present(lws);
-    lws_extra_present(lws, visible);
   }
-  /* GPU path: the nested backend forwards the parent's wl_surface.frame done
-   * via lws_gpu_frame_done(), which sends the callbacks at presentation time.
-   * This paces clients to the parent compositor and avoids buffer starvation. */
+  /* When every visible surface is a dmabuf, the CPU canvas is skipped and the
+   * parent's GPU frame callback paces client frame callbacks (lws_gpu_frame_done). */
   lws->frames++;
 }
 
@@ -721,6 +795,12 @@ void lws_gpu_frame_done(struct lws *lws, struct lws_surface *surface) {
     return;
   lws_surface_send_frame_callbacks(surface);
   lws_extra_present(lws, surface);
+  /* A full-output GPU subsurface can hide the CPU underlay, in which case the
+   * parent shm surface receives no CPU presentation. Pace those non-dmabuf
+   * surfaces from the same parent GPU frame so nested compositors do not
+   * starve their shm frame callbacks. */
+  if (lws->active && lws->active->surface)
+    present_cpu_tree(lws, lws->active->surface);
 }
 
 void lws_destroy(struct lws *lws) {

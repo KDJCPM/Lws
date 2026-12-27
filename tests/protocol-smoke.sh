@@ -62,7 +62,8 @@ for iface in wl_compositor wl_subcompositor wl_shm wl_seat wl_output \
     zxdg_output_manager_v1 xdg_activation_v1 wl_data_device_manager \
     zwp_primary_selection_device_manager_v1 zwp_relative_pointer_manager_v1 \
     zwp_pointer_constraints_v1 zwp_keyboard_shortcuts_inhibit_manager_v1 \
-    zwp_idle_inhibit_manager_v1 zwlr_screencopy_manager_v1; do
+    zwp_idle_inhibit_manager_v1 zwlr_screencopy_manager_v1 \
+    zwp_linux_dmabuf_v1; do
   if ! grep -q "interface: '$iface'" "$OUT/wayland-info.txt"; then
     echo "protocol-smoke: missing global $iface" >&2
     cat "$OUT/wayland-info.txt"

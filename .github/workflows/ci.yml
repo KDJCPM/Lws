@@ -162,6 +162,12 @@ jobs:
         LWS_TEST_OUT="$PWD/tests/out-compat" \
           tests/compat-smoke.sh output/host/lws/bin/lws "$PWD/tests/out-compat"
 
+    - name: dmabuf v4 feedback smoke tests (default + surface feedback, valid modifiers)
+      run: |
+        LWS_TEST_OUT="$PWD/tests/out-dmabuf-feedback" \
+          tests/dmabuf-feedback-smoke.sh output/host/lws/bin/lws \
+          output/host/test-dmabuf-feedback "$PWD/tests/out-dmabuf-feedback"
+
     - name: Download Android package
       uses: actions/download-artifact@v4
       with:
