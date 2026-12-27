@@ -127,11 +127,11 @@ expect_ok 'click 180 140'; sleep 0.25
 expect_ok 'move 300 200'; sleep 0.3
 kill "$CONS_PID" 2>/dev/null || true
 wait "$CONS_PID" 2>/dev/null || true
-grep -q 'zwp_confined_pointer_v1@[0-9]*\.confined()' "$OUT/constraints.log" || {
+grep -qE 'zwp_confined_pointer_v1[@#][0-9]*\.confined\(\)' "$OUT/constraints.log" || {
   echo "compat-smoke: no wl_pointer confined event" >&2; exit 1; }
-grep -q 'zwp_locked_pointer_v1@[0-9]*\.locked()' "$OUT/constraints.log" || {
+grep -qE 'zwp_locked_pointer_v1[@#][0-9]*\.locked\(\)' "$OUT/constraints.log" || {
   echo "compat-smoke: no wl_pointer locked event" >&2; exit 1; }
-grep -q 'zwp_relative_pointer_v1@[0-9]*\.relative_motion' "$OUT/constraints.log" || {
+grep -qE 'zwp_relative_pointer_v1[@#][0-9]*\.relative_motion' "$OUT/constraints.log" || {
   echo "compat-smoke: no relative_motion event" >&2; exit 1; }
 echo "PASS pointer constraints (confine/lock) and relative pointer motion"
 
@@ -150,12 +150,12 @@ expect_ok 'pointerup 460 380'; sleep 0.7
 expect_ok 'screenshot '"$OUT/dnd-after.png"
 kill "$DND_PID" 2>/dev/null || true
 wait "$DND_PID" 2>/dev/null || true
-for event in 'wl_data_device@[0-9]*\.start_drag' \
-    'wl_data_device@[0-9]*\.drop\(\)' \
-    'wl_data_source@[0-9]*\.dnd_drop_performed\(\)' \
-    'wl_data_source@[0-9]*\.dnd_finished\(\)' \
-    'wl_data_source@[0-9]*\.send\(' \
-    'wl_data_offer@[0-9]*\.finish\(\)'; do
+for event in 'wl_data_device[@#][0-9]*\.start_drag' \
+    'wl_data_device[@#][0-9]*\.drop\(\)' \
+    'wl_data_source[@#][0-9]*\.dnd_drop_performed\(\)' \
+    'wl_data_source[@#][0-9]*\.dnd_finished\(\)' \
+    'wl_data_source[@#][0-9]*\.send\(' \
+    'wl_data_offer[@#][0-9]*\.finish\(\)'; do
   grep -qE "$event" "$OUT/dnd.log" || {
     echo "compat-smoke: missing DnD event $event" >&2; exit 1; }
 done

@@ -7,7 +7,7 @@ Wayland、headless 后端与 GPU/dmabuf 直通之上，补全了 `foot`/`wl-clip
 constraints / relative pointer、keyboard-shortcuts/idle inhibit、`wlr-screencopy`；
 并修复了 `wp_viewport` 在 wl_surface 销毁后被提前移除导致 `foot` 退出时
 `invalid object` 的问题。全部新增代码在 `liblws.so` 内，不增加外部依赖或包体积
-量级（Linux ARM64 包 8,452,162 字节，较 v0.4.1 +38 KB）。
+量级（本地重建 Linux ARM64 包 8,452,150 字节，较 v0.4.1 +38 KB；发布包 SHA/大小见文末）。
 
 v0.4.0 阶段增加了嵌套 **GPU/dmabuf 直通** 和一组标准协议；v0.4.1 修复了真实
 GPU 客户端（Mesa `create_immed`）暴露的 dmabuf 参数对象生命周期错误（详见下文

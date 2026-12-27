@@ -103,8 +103,9 @@ Lws **不要求 root**，不会停止 SurfaceFlinger/composer，也不依赖 And
   - `wp_cursor_shape_manager_v1`、`wp_single_pixel_buffer_manager_v1`、
     `wp_content_type_manager_v1`、`wp_tearing_control_manager_v1`；
   - `zxdg_output_manager_v1` v3、`xdg_activation_v1`；
-  - `wl_data_device_manager` v3（剪贴板、primary 无关的基础拖放：enter/motion/
-    drop/finish、copy/move/ask 动作协商）与 `zwp_primary_selection_device_manager_v1`；
+  - `wl_data_device_manager` v3（剪贴板、不含 primary selection 的基础拖放：
+    enter/motion/drop/finish、copy/move/ask 动作协商）与
+    `zwp_primary_selection_device_manager_v1`；
   - `zwp_pointer_constraints_v1`（lock/confine、oneshot/persistent、
     locked/confined/unlocked/unconfined）与 `zwp_relative_pointer_manager_v1`；
   - `zwp_keyboard_shortcuts_inhibit_manager_v1`（inhibitor 激活时 `Ctrl+End` 交给
