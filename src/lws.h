@@ -16,7 +16,7 @@
 #include <xdg-shell-server-protocol.h>
 #include <xdg-toplevel-icon-v1-server-protocol.h>
 
-#define LWS_VERSION "0.2.0"
+#define LWS_VERSION "0.3.0"
 #define LWS_MAX_INPUTS 24
 #define LWS_COLS 4
 
@@ -25,9 +25,19 @@ struct lws_toplevel;
 struct lws_surface;
 struct lws_icon;
 
+enum lws_backend_kind {
+  LWS_BACKEND_DRM = 0,        /* default: standard DRM/KMS output (libdrm) */
+  LWS_BACKEND_WAYLAND,        /* nested Wayland client window */
+  LWS_BACKEND_HEADLESS,       /* --no-output: compose in memory */
+};
+
 /* A run configuration. Strings point into argv or are constant. */
 struct lws_config {
-  bool no_output;             /* --no-output: headless composition */
+  enum lws_backend_kind backend; /* selected output backend */
+  bool no_output;             /* true when backend == LWS_BACKEND_HEADLESS */
+  const char *drm_device;     /* default /dev/dri/card0 */
+  const char *drm_connector;  /* optional connector name substring */
+  const char *drm_mode;       /* optional WxH or WxH@R */
   int width, height;          /* 0: default (headless 1080x570, Android panel) */
   const char *socket_name;    /* default wayland-0 */
   const char *runtime_dir;    /* default $XDG_RUNTIME_DIR, /data/local/lws, or /tmp/lws-UID */
