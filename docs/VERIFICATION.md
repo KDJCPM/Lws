@@ -90,7 +90,7 @@ v0.4.0 还修复了：`surface->image` 被误用作“有内容/可映射”导�
 CI 会重新跑四遍。
 
 CI 最近一次全绿：*(v0.4.1 tag 运行发布后填入)*。分支运行
-*(待填)*。
+`fix-create-immed`（提交 `42a1be2`）正在验证 v0.4.1 修复。
 
 ## 协议冒烟测试（CI + 本地）
 
@@ -192,10 +192,10 @@ set_destination`、`wl_surface.attach/commit`；父合成器截图显示 vkmark 
 - `scripts/gpu-vkmark-test.sh`（`LWS_WAYLAND_WRAPPER=/path/wayland`）：
   ```
   PASS vkmark still running through dmabuf pass-through
-  Device Name: Adreno (TM) 829
-  [vertex] <default>: FPS: 12724 FrameTime: 0.079 ms
-  vkmark Score: 12724
-  PASS parent screenshot: unique=1212 nonblack=83500/615600
+      Device Name:    Adreno (TM) 829
+  [vertex] <default>: FPS: 11756 FrameTime: 0.085 ms
+                                     vkmark Score: 11756
+  PASS parent screenshot: unique=1173 nonblack=83228/615600
   gpu vkmark test: PASS
   ```
   脚本断言：Lws 启用 GPU 直通、`vkmark` 选中 Adreno/turnip（拒绝 llvmpipe）、
@@ -204,7 +204,8 @@ set_destination`、`wl_surface.attach/commit`；父合成器截图显示 vkmark 
   `create` 路径 + `weston-simple-dmabuf-egl`）：
   ```
   PASS GPU client still alive while displaying via dmabuf
-  PASS parent screenshots: visible unique=65728 nonblack=117086/480000; overview unique=1091
+  overview: ok
+  PASS parent screenshots: visible unique=69393 nonblack=147194/480000; overview unique=1351
   gpu nested test: PASS
   ```
 - 两个 GPU 客户端（两个 `weston-simple-dmabuf-egl`）经概览切换：均存活，父截图
