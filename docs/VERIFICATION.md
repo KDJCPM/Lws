@@ -1,152 +1,160 @@
-# 验证记录
+# 验证记录（v0.3.0：标准 DRM/KMS + 嵌套 Wayland）
 
-本页记录 Lws **v0.2.0（纯 C + 完整动态依赖链）** 的构建与测试证据。所有编译都在
-GitHub Actions 中完成，没有在本机编译。构建 job 是干净的 `debian:trixie` 容器，
-安装 openjdk（仅用于运行 `sdkmanager` 获取 NDK）、Android NDK r27c
-（27.2.12479018）和 `wayland-scanner`；不再需要 Android SDK platform/build-tools
-或 Java/dex 助手，也不使用 musl 或静态链接。
+本页记录 Lws **v0.3.0** 的构建与测试证据。所有 Lws 编译都在 GitHub Actions 中完成，
+没有在本机编译 Lws。v0.3.0 删除了 v0.2.0 的 Android SurfaceFlinger/libgui 路径，
+改为标准纯 C 后端：
+
+- **DRM/KMS**（libdrm + dumb buffers + page flip，软件合成）
+- **嵌套 Wayland**（`WLR_BACKENDS=wayland` 风格；由父 Wayland 合成器提供表面与
+  输入）
+- **Headless**（`--no-output`）
+
+没有任何 root 检查、`stop surfaceflinger`/composer、`libgui`/`libandroid`/`libbinder`
+行为；Android 10 包也不再需要 root。
 
 ## 构建产物
 
 - 工作流：[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
-- 构建命令：`make -j android dist`，产出包目录 `output/lws/` 和
-  `dist/lws-v0.2.0-android10-arm64.tar.gz`：
+- **Android 10 ARM64 包**（`debian:trixie` + NDK r27c）：
+  `make android` → `dist/lws-v0.3.0-android10-arm64.tar.gz`
+- **Linux ARM64 包**（`debian:bookworm` + `gcc-aarch64-linux-gnu`，glibc 2.36 基线）：
+  `make linux` → `dist/lws-v0.3.0-linux-arm64.tar.gz`
+- 两个包结构相同：
   ```
-  lws/bin/lws                 18 KB, ELF 64-bit LSB pie, ARM aarch64, Android 29, dynamic
-  lws/lib/liblws.so           9.8 MB
-  lws/lib/libwayland-server.so 88 KB
-  lws/lib/libffi.so           91 KB
+  lws/bin/lws                    AArch64 动态 ELF；RUNPATH=$ORIGIN/../lib
+  lws/lib/liblws.so
+  lws/lib/libwayland-server.so
+  lws/lib/libwayland-client.so
+  lws/lib/libdrm.so*             Android: libdrm.so；Linux: libdrm.so.2*
+  lws/lib/libffi.so*             Android: libffi.so；Linux: libffi.so.8*
   ```
-  包内没有 `.jar`、`.dex`、`.apk` 或 Java 源码；`java/`、`src/android.c`、
-  `src/launcher.c`、`src/payload.c` 已全部删除。
-- 构建 job 的校验步骤逐项通过：
-  - `bin/lws` 是 AArch64 动态 ELF，解释器 `/system/bin/linker64`，`for Android 29`；
-  - `RUNPATH` 为 **`$ORIGIN/../lib`**；`liblws.so`、`libwayland-server.so` 的
-    `RUNPATH` 为 `$ORIGIN`；
-  - `bin/lws` 的 `NEEDED` 为 `liblws.so`、`libwayland-server.so`、`libffi.so`、
-    `libc.so`；除 `libc.so`/`libm.so`/`libdl.so` 这些 Android 系统库外，其余
-    `NEEDED` 全部存在于包的 `lib/`；
-  - 包内没有 jar/dex/apk；`SHA256SUMS` 自检通过。
-- 当前发布：[v0.2.0](https://github.com/KDJCPM/Lws/releases/tag/v0.2.0)，
-  由 tag 运行 [51969562814](https://github.com/KDJCPM/Lws/actions/runs/51969562814)
-  （提交 `8b392c0de983`）的 build + test + release 三个 job 产出；发布 tar.gz
-  8,228,758 字节，SHA-256 为
-  `c23c175f399b555d3e1d629d7fc13cc559a6bf882349ce925c6ca743c3f95526`，与
-  Release 附带的 `SHA256SUMS` 一致。下载后实测：
-  `sha256sum -c` → `OK`；解包后 `qemu-aarch64-static -L <Android 10 sysroot>
-  lws/bin/lws --version` → `Lws 0.2.0 (8b392c0de983)`，`--no-output
-  --screenshot` 正常写出 PNG。构建/测试阶段的 `d14efe9` 产物 SHA-256 为
-  `4d8d20761b3199db1faa1ac771815b0ba6b50d5d6151d49e1fe28b8f6acc9f16`
-  （仅 `src/main.c` 错误提示和文档不同，包内 `LWS_GIT_REV` 因而变化）。
+- 两个 build job 都运行 [`scripts/verify-package.sh`](../scripts/verify-package.sh)：
+  - AArch64、动态链接、Android 包 `interpreter /system/bin/linker64` + `for Android 29`；
+    Linux 包 `interpreter /lib/ld-linux-aarch64.so.1`；
+  - `bin/lws` 的 `RUNPATH` 是 `$ORIGIN/../lib`，`liblws`/`libwayland-*` 是 `$ORIGIN`；
+  - `bin/lws` 需要 `liblws.so`、`libwayland-server.so`、`libwayland-client.so`、
+    `libdrm.so*`、`libffi.so*`；
+  - 除平台 C 运行时（Android `libc/libm/libdl`；Linux glibc 的
+    `libc/libm/libdl/libpthread/libgcc_s/ld-linux`）外，每个 `NEEDED` 都在 `lib/`；
+  - 包内没有 `.jar/.dex/.apk/.class`，也没有 `libgui`/`libandroid`/`libutils`/
+    `libbinder`。
 
-  ```sh
-  sha256sum -c SHA256SUMS
-  tar -tzf lws-v0.2.0-android10-arm64.tar.gz
-  file lws/bin/lws
-  readelf -d lws/bin/lws | grep -E 'RUNPATH|NEEDED'
-  ```
+当前发布：[v0.3.0](https://github.com/KDJCPM/Lws/releases/tag/v0.3.0)。发布 tar 及
+SHA-256 见文末「发布」。
 
-  实测输出（从 CI artifact 解包后的 d14efe9 产物）：
+## 自动化测试：四遍完整套件
 
-  ```
-  bin/lws: ELF 64-bit LSB pie executable, ARM aarch64, dynamically linked,
-           interpreter /system/bin/linker64, for Android 29, stripped
-  RUNPATH: [$ORIGIN/../lib]
-  NEEDED:  liblws.so, libwayland-server.so, libffi.so, libc.so
-  liblws.so RUNPATH [$ORIGIN]; NEEDED libwayland-server.so, libffi.so,
-           libm.so, libdl.so, libc.so; SONAME liblws.so
-  ```
+测试 job 对同一份纯 C 代码运行四遍完整 [`tests/suite.py`](../tests/suite.py)。
 
-  （Android 的 libtool 配置不版本化共享库，所以 libffi 是 `libffi.so`，不是
-  `libffi.so.8`。）
+| 运行 | 被测二进制 | 环境 | 结果 |
+|---|---|---|---|
+| host headless | `output/host/lws/bin/lws` | x86-64 主机，原生 | **569 checks PASS** |
+| host nested | `output/host/lws/bin/lws --backend=wayland` | 父合成器 `weston --backend=headless`（1080×570），父输入/输出经由嵌套后端 | **569 checks PASS** |
+| Android 10 ARM64 包 | 解压的 `lws/bin/lws` | `qemu-aarch64-static -L` + Android 10 bionic sysroot（linker64/libc/libm/libdl） | **569 checks PASS** |
+| Linux ARM64 包 | 解压的 `lws/bin/lws` | `qemu-aarch64-static -L /usr/aarch64-linux-gnu`（cross glibc） | **569 checks PASS** |
 
-## 自动化测试
-
-测试 job 对同一份纯 C 代码跑两遍完整测试：
-
-1. **host**：`make host` 构建 x86-64 主机版 `output/host/lws/{bin,lib}`（与 Android
-   包相同的 `bin/` + `lib/` 布局和 `$ORIGIN/../lib` RUNPATH），原生运行；
-2. **qemu + Android 10 bionic**：下载构建 job 的 ARM64 包，解压为
-   `extracted/lws/`，用 `qemu-aarch64-static -L build/android10-sysroot` 运行
-   `extracted/lws/bin/lws`。sysroot 由
-   [`scripts/fetch-android10-sysroot.sh`](../scripts/fetch-android10-sysroot.sh)
-   从 Google 的 Android 10 默认 ARM64 系统镜像（`arm64-v8a-29_r08.zip`）提取
-   `/system/bin/linker64` 和 `/system/lib64/{libc.so,libm.so,libdl.so}`。这验证了
-   真正交付的 ARM64 包在 Android 10 的 bionic linker/libc 下加载，并通过
-   `$ORIGIN/../lib` 找到随包动态库；不是另一份静态构建。
-
-最近一次通过：tag 运行
-[51969562814](https://github.com/KDJCPM/Lws/actions/runs/51969562814)
-（提交 `8b392c0de983`；同代码的 [51968332287](https://github.com/KDJCPM/Lws/actions/runs/51968332287)
-首次验证了 Transaction z 序提升），构建、校验、host 测试、qemu 测试全部成功：
-
-```
-PASS T1 ... T7
-ALL TESTS PASSED (569 checks)     # host
-ALL TESTS PASSED (569 checks)     # ARM64 package under qemu + Android 10 bionic
-```
-
-测试通过控制 socket 注入键盘、鼠标和触摸事件，并用 Pillow 对截图逐像素断言。
-覆盖内容：
+最近一次全绿运行：见文末「发布 / CI 运行」。测试通过控制 socket 注入键盘、鼠标、
+触摸事件，用 Pillow 对截图逐像素断言，覆盖：
 
 | 编号 | 内容 |
 |---|---|
-| T1 | 无窗口时 `Ctrl+End` 进入最近任务：1080×570 布局、背景、边框、网格线、时钟/日期墨迹、空单元格无 `×`。 |
-| T2 | 从旧到新打开 `原神`/`hmcl`/`foot`：MRU 顺序、首字母回退（F/H/Y 及配色）、新窗口最小化旧窗口、方向键选择与边界、`Enter` 切换、`Esc` 不切换、`Ctrl+End` 切到选中窗口。 |
-| T3 | `xdg_toplevel_icon_v1` 的纯色/图案 128×128 图标覆盖首字母圆；无图标窗口仍用首字母 (`N`)；退出截图保持图标。 |
-| T4 | 点击 `×` 关闭非当前窗口；关闭当前窗口后选择与活动窗口落到下一个；忽略 `xdg_toplevel.close` 的窗口在约 0.53 s 后被 500 ms 兜底移除，客户端仍存活。 |
-| T5 | 1080×300 下 6 个窗口：触摸上滑滚动、滚动钳制、方向键自动滚动（上/下）、`Esc` 回到当前窗口、触摸点击进入指定窗口、鼠标滚轮滚动。 |
-| T6 | 最近任务中的时钟区域每秒变化（`strftime` 本地时间），其余布局保持稳定。 |
-| T7 | 控制 socket `exit` 后进程退出码为 0，`--screenshot` 在退出时写出可读 PNG。 |
+| T1 | 空最近任务 1080×570 布局、背景、边框、网格、时钟/日期、无 `×`。 |
+| T2 | `原神`/`hmcl`/`foot` MRU、首字母 F/H/Y 与配色、新窗口最小化旧窗口、方向键、`Enter`、`Esc`、`Ctrl+End`。 |
+| T3 | `xdg_toplevel_icon_v1` 纯色/图案图标覆盖首字母；无图标回退 (`N`)；退出截图。 |
+| T4 | 点击 `×` 关闭、关闭当前窗口后的选择/活动窗口、500 ms 兜底移除。 |
+| T5 | 1080×300 下 6 个窗口的触摸上滑/方向键自动滚动/`Esc`/触摸点击/滚轮。 |
+| T6 | 时钟每秒变化。 |
+| T7 | 控制 socket `exit` 后退出码 0，`--screenshot` 写出 PNG。 |
 
-测试截图（`tests/out/`，由 CI 上传为 `lws-test-screenshots`）中的代表帧已更新到
-本文档目录（来自本次 ARM64/qemu 运行）：
+嵌套运行使用真实 `weston --backend=headless` 作为父合成器；Lws 以
+`--backend=wayland --parent-display ...` 作为 Wayland 客户端连接，父输出/输入不可
+绕过。测试客户端始终连接 Lws 自己打印的子 socket。
 
-- [`screenshot.png`](screenshot.png)：`原神`/`hmcl`/`foot` 的最近任务（拼音首字母 +
-  配色）。
-- [`screenshot-icons.png`](screenshot-icons.png)：`xdg_toplevel_icon_v1` 图案/纯色
-  图标与首字母回退。
-- [`screenshot-scroll.png`](screenshot-scroll.png)：1080×300 下选中第二行并自动滚动。
+## DRM/KMS 真实内核路径测试（CI + 本地）
 
-另外在本地用下载到的 ARM64 包（`qemu-aarch64-static -L` 加上述最小 sysroot，只
-运行不编译）复核：
+CI `drm-smoke` job 在干净 Debian trixie 容器里：
 
-- `sha256sum -c SHA256SUMS` → `OK`；
-- `lws --version` → `Lws 0.2.0 (8b392c0de983)`（证明 RUNPATH 找到了包内
-  `liblws.so`/`libwayland-server.so`/`libffi.so`；仅靠 sysroot 里的
-  linker/libc/libm/libdl 无法提供这些库）；
-- `lws --no-output --size 320x200 --exit-after 1 --screenshot /tmp/lws-local.png`
-  正常退出并写出 PNG；
-- `readelf -d` 核对 RUNPATH/NEEDED/SONAME（见上）。
+1. `make host` 构建包含真实 DRM 后端的 host 包；
+2. 用 QEMU `virtio-gpu-pci` + Linux 内核 + busybox initramfs 启动一个小 VM；
+3. 在 VM 的 `/dev/dri/card0` 上运行 `/lws/bin/lws --drm-mode 1024x768 -v`。
 
-## 未能在本环境验证的部分：真机 Android 输出
+CI 日志（`lws-drm-vm-log` artifact）显示：
 
-CI 环境没有 Android 设备或 SurfaceFlinger，因此 **默认 Android 输出路径**
-（`createSurfaceChecked` → `Transaction` 提层 → `ANativeWindow_lock`、
-`wm size`、`/dev/input` 抓取与 `EVIOCGRAB`、唤醒锁）无法实跑。这部分通过以下方式
-核对：
+```
+lws: drm: client caps: universal planes on, atomic on
+lws: drm: selected connector Virtual-1 (id 37, type 15 id 1)
+lws: drm: using /dev/dri/card0: connector Virtual-1 (id 37), mode 1024x768@60, encoder 38, crtc 36
+lws: drm: dumb buffer: handle 1, fb 42, pitch 4096, size 3145728
+lws: drm: dumb buffer: handle 2, fb 44, pitch 4096, size 3145728
+lws: drm: primary plane for CRTC 36: 32
+lws: drm: atomic modeset committed: connector 37, crtc 36, primary plane 32, 0 leftover plane(s) disabled
+lws: drm: initial modeset on /dev/dri/card0 via atomic KMS (connector Virtual-1, crtc 36)
+lws: drm: watching DRM fd 3 in the compositor event loop
+Lws 0.3.0 drm 1024x768
+lws: drm: page flip queued: buffer 1 (fb 44)
+lws: drm: page flip complete: buffer 1 is scanning out
+LWS_EXIT=0
+DRM VM test: PASS (atomic/legacy modeset + page flip + screenshot + clean exit)
+```
 
-- 用 Android 10 VNDK v29 的 `libgui.so` / `libutils.so` / `libandroid.so` 核对全部符号（`readelf`）：
-  `getDefault`、`createSurfaceChecked` 9 参数签名、`SurfaceControl::getSurface`、
-  `LayerMetadata`/`String8` 构造、`Surface` 的 `ANativeWindow` 偏移 +16 和
-  `'_wnd'` magic、`ANativeWindow_*` 在 `libandroid.so` 的导出。
-- 对 `Transaction` 的 vtable（D1/D0）、内联默认构造布局（`SurfaceControl::destroy`
-  内的内联构造 + 拷贝构造）、`setLayer`/`show`/`apply` 的字段偏移逐项反汇编核对；
-  见 [`ANDROID10-ABI.md`](ANDROID10-ABI.md)。
-- 权限：AOSP Android 10 `ActivityManager.checkComponentPermission` 对 root uid 0
-  返回 `PERMISSION_GRANTED`，因此 root 进程通过 SurfaceFlinger 的
-  `callingThreadHasUnscopedSurfaceFlingerAccess` 检查；`Layer` 默认 z=0 会被
-  WindowManager 的壁纸（11000）/应用（21000）遮挡，所以必须用 Transaction 设
-  `z=INT_MAX-1`。
-- 因此首次在真机运行建议加 `-v`：应看到 `transaction: Android 10 Transaction ABI
-  resolved`、`layer z-order: setLayer(2147483646) + show applied`、
-  `display ready`；若失败会打印具体缺失符号/库或 `apply` 状态。
+同一测试在本地用 **Linux ARM64 包**和 aarch64 `virtio-gpu` VM 也通过（提交
+`24959a4`）。这验证的是真实内核 KMS：atomic modeset、dumb buffer 创建/映射、FB
+创建、primary plane 绑定、page flip 事件、截图、退出清理；不是 mock。
 
-其他未验证/限制：
+DRM backend 还做了去仓库的 mock libdrm 状态机测试（18 个场景）：connector/模式
+选择、atomic 失败回退 legacy、page flip 失败回退 SetCrtc、AddFB→AddFB2、render
+node/EBUSY/EACCES/EINVAL 诊断、present-before-attach、连续两帧在 flip 中合并且不
+写正在扫描的 buffer、flip 结束后提交 staged 帧、错误尺寸拒绝、destroy 计数等。
 
-- **旋转**：Android 输出使用面板自然方向，不跟随系统旋转（见 README 限制）。
-- **GPU 客户端 / 弹出菜单**：只支持 `wl_shm` 与全屏 toplevel；`xdg_popup` 为
-  立即关闭的占位实现，未做真实弹出层。
-- **厂商 ROM**：`libgui` / `Transaction` 是私有 ABI；只按 AOSP Android 10 VNDK v29
-  核对，改写 ABI 的 ROM 可能失败。Transaction 符号缺失时会警告并退回 z=0；布局
-  不同则无法在运行时检测。
+## 嵌套 Wayland 输入转发与键盘语义（本地验证）
+
+用三个 Lws 实例链（父 headless → 子 nested → 孙 nested）验证父→子输入转发：
+
+- 子进入最近任务后，向**父**控制 socket 发送 `key enter`：子的 `overview` 由 1
+  变回 0、活动任务恢复——证明 `wl_keyboard.key` 转发到 Lws seat；
+- 向父控制 socket 发送 `click 135 210`（子网格第一个格子）：子退出最近任务并进入
+  该任务——证明 `wl_pointer` enter/motion/button 转发；
+- 过程中发现并修复了 Lws 的 Wayland 键盘语义偏差：`wl_keyboard.key` 必须是
+  **Linux evdev scancode**（weston/wlroots/labwc 与 Wayland 规范如此，客户端自己
+  +8 转 XKB），旧代码发送 `evdev+8`。v0.3.0 的 `seat.c` 输出与
+  `wayland_backend.c` 输入都改为 evdev scancode；上面测试在 `24959a4` 包上通过。
+  嵌套模式下从 `weston` 等标准父合成器收到按键时也不再错误地减 8。
+
+另外在本地 aarch64 Ubuntu 容器用 Linux ARM64 包验证：
+
+- `bin/lws --version` → `Lws 0.3.0 (24959a4a486a)`（证明 RUNPATH 找到包内库）；
+- 原生 `--no-output` 截图正常；
+- 在本地 `weston --backend=headless` 中 `--backend=wayland --parent-display ...`
+  正常建立嵌套窗口并写出 1080×570 截图；
+- 多实例链输入转发如上。
+
+## 未能在本环境验证的部分
+
+- **真实 Android 手机的 msm/厂商 KMS**：没有可用 card 节点（容器内只有
+  renderD128，且 card0 被 device cgroup 拒绝；当前 Android 16 设备的
+  SurfaceFlinger/HWC 仍持有显示）。因此 DRM backend 只在 `virtio-gpu`（QEMU）
+  的真实内核 KMS 上验证；Android msm 的 dumb buffer/atomic/page flip 以及
+  HWC 遗留状态清理尚未在物理 Android 面板上测试。失败时 Lws 会打印具体步骤
+  （dumb/atomic/SetCrtc/pageflip；支持 legacy fallback）。
+- **Android 10 包的嵌套/DRM 实际运行**：Android 包与 Linux 包同源、同一套后端；
+  CI 在 qemu + Android 10 bionic 下跑的是 headless 全套件。嵌套/DRM 运行在 Linux
+  ARM64 包上验证；Android 包若遇到可用父 Wayland 或空闲 DRM 节点，走同一代码。
+- **父合成器为 labwc/KWin**：嵌套在 `weston` 与 Lws 父实例下验证；labwc/KWin 未在
+  本环境安装。它们遵循标准 `xdg-shell`+`wl_shm`+`wl_seat`，Lws 只用这些标准接口。
+- **Android 面板接管流程**：Lws 不实现“停 SurfaceFlinger/composer”；按设计由外部
+  （例如 droid-drm-takeover 流程）把显示栈交给 Linux 容器/Chroot，然后以普通
+  `video`/`input` 组权限运行 Linux ARM64 包。本环境没有在真机上执行该交接。
+- **硬件性能**：软件合成 + dumb buffer；未测高分辨率/高刷/大动画性能。
+- **限制**：单输出/单窗口、无旋转、无 dmabuf/subsurface/clipboard/IME/layer-shell/
+  Xwayland、`xdg_popup` 占位、嵌套固定尺寸、evdev + 内置 US keymap（无 libinput）
+  等，见 [BACKENDS.md](BACKENDS.md)。
+
+## 发布
+
+- Release：[v0.3.0](https://github.com/KDJCPM/Lws/releases/tag/v0.3.0)（发布后填入
+  tag 运行与 SHA）
+- Assets：
+  - `lws-v0.3.0-linux-arm64.tar.gz`
+  - `lws-v0.3.0-android10-arm64.tar.gz`
+  - `SHA256SUMS`
+  - `CHANGELOG.md`
