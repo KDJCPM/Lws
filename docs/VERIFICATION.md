@@ -89,8 +89,13 @@ v0.4.0 还修复了：`surface->image` 被误用作“有内容/可映射”导�
 改动仅在 `src/dmabuf.c` 的 `create_immed` 参数对象生命周期，不涉及 569 套件路径；
 CI 会重新跑四遍。
 
-CI 最近一次全绿：*(v0.4.1 tag 运行发布后填入)*。分支运行
-`fix-create-immed`（提交 `42a1be2`）正在验证 v0.4.1 修复。
+CI 最近一次全绿：**v0.4.1 tag 运行
+[52064339492](https://github.com/KDJCPM/Lws/actions/runs/52064339492)**
+（提交 `b40f63e9d966`）：build-android、build-linux、drm-smoke、test、release
+全部成功；test job 日志中 `ALL TESTS PASSED (569 checks)` 出现 4 次，协议冒烟
+`protocol smoke: PASS`，Android/Linux 包测试通过。修复分支运行
+[52063897126](https://github.com/KDJCPM/Lws/actions/runs/52063897126)
+（提交 `42a1be2`）同样全绿。
 
 ## 协议冒烟测试（CI + 本地）
 
@@ -174,7 +179,7 @@ protocol smoke: PASS
 |---|---|---|
 | 直连父合成器 `wayland-0` | Adreno (TM) 829 | `[vertex] FPS: 15631`，Score 15631（`-b vertex`） |
 | v0.4.0 连 `lws-0`（未修复 `create_immed`） | Adreno (TM) 829 | `wl_display error: invalid object 23`，`ErrorOutOfDateKHR`，Score 0 |
-| **v0.4.1 连 `lws-0`** | **Adreno (TM) 829** | `[vertex] FPS: 12590`，Score 12590（单次）；`--run-forever` 多次 8k–11k FPS、Score 10185 |
+| **v0.4.1 连 `lws-0`** | **Adreno (TM) 829** | `[vertex] FPS: 12590`，Score 12590（`-b vertex`）；`--run-forever` 多次 8k–11k FPS、Score 10185；默认 `vkmark`（两个 vertex 场景）Score 3515（device-local true 5366 FPS / false 1664 FPS）；发布包回归脚本 `FPS: 13742` |
 | v0.3.0 连 `lws-0`（用户报告） | llvmpipe | Score 128 |
 
 v0.4.1 的 `vkmark` 轨迹（Mesa WSI）显示：`create_params` → `add(fd,0,0,3328,0,0)`
@@ -269,8 +274,28 @@ DRM backend 未改动；v0.4.1 CI 会重新运行该 job。
 ## 发布
 
 - Release：[v0.4.1](https://github.com/KDJCPM/Lws/releases/tag/v0.4.1)
-- Tag 运行：*(发布后填入)*
-- Assets（发布后校验 SHA）：
-  - `lws-v0.4.1-linux-arm64.tar.gz`
-  - `lws-v0.4.1-android10-arm64.tar.gz`
+- Tag 运行：
+  [52064339492](https://github.com/KDJCPM/Lws/actions/runs/52064339492)
+  （提交 `b40f63e9d966`）：build-android、build-linux、drm-smoke、test、
+  release 全部成功；4×569 检查、协议冒烟、DRM VM 均通过。
+- Assets（均从 Release 下载并用 `sha256sum -c` 校验通过）：
+  - `lws-v0.4.1-linux-arm64.tar.gz` — 8,413,948 字节，SHA-256
+    `ee2c0a4d970a685d7ad161a03828f72ce3ebc6ab77aadf707f69f1b9d2cb2504`
+  - `lws-v0.4.1-android10-arm64.tar.gz` — 8,401,449 字节，SHA-256
+    `16909aed68b01c6441777434ed99984f4d77460c33db397c78031169e8c099ba`
   - `SHA256SUMS`、`CHANGELOG.md`
+- 发布资产本地复核：
+  - Linux 包 `--version` → `Lws 0.4.1 (b40f63e9d966)`；Android 包在
+    qemu + Android 10 bionic 下 → `Lws 0.4.1 (b40f63e9d966)`；
+  - 两个包原生/qemu headless 截图正常；
+  - **Linux 发布包 + Adreno 829 + Mesa 27 turnip + `wayland` 脚本**：
+    `scripts/gpu-vkmark-test.sh` PASS — `Device Name: Adreno (TM) 829`，
+    `FPS: 13742`，父截图 `unique=1213 nonblack=82175/615600`；
+    精确命令 `WAYLAND_DISPLAY=lws-0 bash ../wayland vkmark`：Adreno 829，
+    `[vertex] device-local=true FPS: 5366`、`device-local=false FPS: 1664`、
+    Score 3515（`--run-forever` 时 8k–11k FPS），`Ctrl+End` 概览/`Enter` 恢复
+    正常；
+  - **Linux 发布包**重跑 `scripts/gpu-nested-test.sh`：PASS（visible
+    unique=69525、nonblack=152474/480000；overview unique=1390）；
+  - 发布正文与 `CHANGELOG.md` 已更新为 v0.4.1 的 GPU/create_immed 修复说明和
+    上述 SHA。
