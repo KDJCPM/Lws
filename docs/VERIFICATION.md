@@ -86,7 +86,7 @@ Vulkan Wayland WSI 对硬件设备（`wsi_device->sw == false`）使用
 | 运行 | 被测二进制 | 环境 | 结果 |
 |---|---|---|---|
 | host headless | `output/host/lws/bin/lws` | x86-64 主机 | **569 checks PASS** |
-| host nested | `output/host/lws/bin/lws --backend=wayland` | 父 `weston --backend=headless`（1080×570），CI 为 pixman；本地另跑过 `--renderer=gl`（dmabuf 父） | **569 checks PASS** |
+| host nested | `output/host/lws/bin/lws --backend=wayland` | 父 `weston --backend=headless`（1080×570），CI 无 GPU；本地另跑过 `--renderer=gl`（dmabuf 父） | **569 checks PASS** |
 | Android 10 ARM64 包 | 解压的 `lws/bin/lws` | `qemu-aarch64-static -L` + Android 10 bionic sysroot | **569 checks PASS** |
 | Linux ARM64 包 | 解压的 `lws/bin/lws` | `qemu-aarch64-static -L /usr/aarch64-linux-gnu` | **569 checks PASS** |
 

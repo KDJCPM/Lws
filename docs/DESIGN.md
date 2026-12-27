@@ -152,8 +152,8 @@ fractional-scale, cursor-shape, xdg-activation, presentation, subcompositor +
 viewporter on shm) and stock weston clients (subsurfaces, scaler, presentation,
 simple-shm) with pixel assertions. `scripts/gpu-nested-test.sh` reproduces GPU
 dmabuf pass-through using a parent weston GL renderer and
-`weston-simple-dmabuf-egl`; CI runs it only where a render node exists. CI runs
-the 569-check suite four ways:
+`weston-simple-dmabuf-egl`; it needs a DRM render node and is run locally on
+GPU-capable hosts (CI has no GPU). CI runs the 569-check suite four ways:
 
 1. host, headless;
 2. host, nested (`LWS_TEST_BACKEND=nested`) inside `weston --backend=headless`;
