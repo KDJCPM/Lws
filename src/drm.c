@@ -1065,14 +1065,15 @@ static void drm_buffer_copy(struct drm_state *st, int index,
   }
 }
 
-/* Copy into the staging buffer (stride is exactly st->width pixels). */
+/* Stage the canvas pixels (stride is exactly st->width pixels). The staging
+ * buffer holds the raw Lws canvas; drm_buffer_copy performs the RGBA -> XRGB
+ * conversion when the frame is moved into a scanout buffer. */
 static void drm_stage_copy(struct drm_state *st, const uint32_t *pixels,
                            int src_stride) {
   for (int y = 0; y < st->height; y++) {
     const uint32_t *src = pixels + (size_t)y * (size_t)src_stride;
     uint32_t *dst = st->stage + (size_t)y * (size_t)st->width;
-    for (int x = 0; x < st->width; x++)
-      dst[x] = drm_swap_rb(src[x]);
+    memcpy(dst, src, (size_t)st->width * sizeof(uint32_t));
   }
 }
 
@@ -1231,7 +1232,8 @@ static int drm_fd_cb(int fd, uint32_t mask, void *data) {
         st->fatal = true;
       }
     } else if (!st->fatal) {
-      /* A flip may have completed in drmHandleEvent; submit any staged frame. */
+      /* A flip may have completed in drmHandleEvent; submit any staged
+       * frame. */
       drm_start_queued_flip(st);
     }
   }
@@ -1475,7 +1477,8 @@ bool lws_drm_backend_open(struct lws_backend *backend,
     drm_log("selected mode %s has an invalid size", mode_desc);
     goto fail;
   }
-  if (mode.hdisplay > DRM_MAX_OUTPUT_DIM || mode.vdisplay > DRM_MAX_OUTPUT_DIM ||
+  if (mode.hdisplay > DRM_MAX_OUTPUT_DIM ||
+      mode.vdisplay > DRM_MAX_OUTPUT_DIM ||
       (int64_t)mode.hdisplay * (int64_t)mode.vdisplay >
           DRM_MAX_OUTPUT_PIXELS) {
     drm_log("mode %s on %s is too large for Lws's software canvas (limit "
