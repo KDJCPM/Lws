@@ -267,6 +267,7 @@ jobs:
     - name: Checksums and changelog
       run: |
         set -e
+        VERSION=$(sed -n 's/^#define LWS_VERSION "\(.*\)"/\1/p' src/lws.h)
         (cd dist && sha256sum lws-v*-android10-arm64.tar.gz lws-v*-linux-arm64.tar.gz > SHA256SUMS)
         PREV=$(git describe --tags --match 'v*' --abbrev=0 HEAD^ 2>/dev/null || true)
         {

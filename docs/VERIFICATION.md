@@ -53,8 +53,11 @@ SHA-256 见文末「发布」。
 | Android 10 ARM64 包 | 解压的 `lws/bin/lws` | `qemu-aarch64-static -L` + Android 10 bionic sysroot（linker64/libc/libm/libdl） | **569 checks PASS** |
 | Linux ARM64 包 | 解压的 `lws/bin/lws` | `qemu-aarch64-static -L /usr/aarch64-linux-gnu`（cross glibc） | **569 checks PASS** |
 
-最近一次全绿运行：见文末「发布 / CI 运行」。测试通过控制 socket 注入键盘、鼠标、
-触摸事件，用 Pillow 对截图逐像素断言，覆盖：
+最近一次全绿运行：v0.3.0 tag 运行
+[52039883014](https://github.com/KDJCPM/Lws/actions/runs/52039883014)
+（提交 `180bc929b969`；build-android、build-linux、drm-smoke、test、release 全部
+成功）。测试通过控制 socket 注入键盘、鼠标、触摸事件，用 Pillow 对截图逐像素断言，
+覆盖：
 
 | 编号 | 内容 |
 |---|---|
@@ -151,10 +154,14 @@ node/EBUSY/EACCES/EINVAL 诊断、present-before-attach、连续两帧在 flip �
 
 ## 发布
 
-- Release：[v0.3.0](https://github.com/KDJCPM/Lws/releases/tag/v0.3.0)（发布后填入
-  tag 运行与 SHA）
-- Assets：
-  - `lws-v0.3.0-linux-arm64.tar.gz`
-  - `lws-v0.3.0-android10-arm64.tar.gz`
-  - `SHA256SUMS`
-  - `CHANGELOG.md`
+- Release：[v0.3.0](https://github.com/KDJCPM/Lws/releases/tag/v0.3.0)
+- Tag 运行：
+  [52039883014](https://github.com/KDJCPM/Lws/actions/runs/52039883014)
+  （提交 `180bc929b969`）：build-android、build-linux、drm-smoke、test、release
+  全部成功。
+- Assets（均从 Release 下载并用 `sha256sum -c` 校验通过）：
+  - `lws-v0.3.0-linux-arm64.tar.gz` — 8,401,364 字节，SHA-256
+    `6b18fe9b22ee5f8733c41d80b1d63ede529372d857c6abc8c2fd71141b4cfa66`
+  - `lws-v0.3.0-android10-arm64.tar.gz` — 8,388,590 字节，SHA-256
+    `77e968a3931503dfbe0dd7547d254299e3fbb498d1806b09c94c491820d1de0f`
+  - `SHA256SUMS`、`CHANGELOG.md`
