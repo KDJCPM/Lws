@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Publish a release for this tag (must match LWS_VERSION / v0.3.0)"
+        description: "Publish a release for this tag (must match LWS_VERSION / v0.5.0)"
         required: false
         type: string
 
@@ -156,6 +156,11 @@ jobs:
         LWS_TEST_OUT="$PWD/tests/out-protocols" \
           tests/protocol-smoke.sh output/host/lws/bin/lws output/host/test-protocols \
           "$PWD/tests/out-protocols"
+
+    - name: Desktop compatibility smoke tests (clipboard, foot, grim, pointer constraints, DnD)
+      run: |
+        LWS_TEST_OUT="$PWD/tests/out-compat" \
+          tests/compat-smoke.sh output/host/lws/bin/lws "$PWD/tests/out-compat"
 
     - name: Download Android package
       uses: actions/download-artifact@v4

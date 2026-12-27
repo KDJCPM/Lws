@@ -81,7 +81,10 @@ CORE_SRCS := \
 	src/dmabuf.c \
 	src/extra_protocols.c \
 	src/subcompositor.c \
-	src/viewporter.c
+	src/viewporter.c \
+	src/data_device.c \
+	src/pointer_ext.c \
+	src/screencopy.c
 BIN_SRCS := src/main.c src/entry.c src/probe.c
 
 PROTO_SERVER_HEADS := \
@@ -98,7 +101,13 @@ PROTO_SERVER_HEADS := \
 	$(GEN)/content-type-v1-server-protocol.h \
 	$(GEN)/tearing-control-v1-server-protocol.h \
 	$(GEN)/xdg-output-unstable-v1-server-protocol.h \
-	$(GEN)/xdg-activation-v1-server-protocol.h
+	$(GEN)/xdg-activation-v1-server-protocol.h \
+	$(GEN)/primary-selection-unstable-v1-server-protocol.h \
+	$(GEN)/pointer-constraints-unstable-v1-server-protocol.h \
+	$(GEN)/relative-pointer-unstable-v1-server-protocol.h \
+	$(GEN)/keyboard-shortcuts-inhibit-unstable-v1-server-protocol.h \
+	$(GEN)/idle-inhibit-unstable-v1-server-protocol.h \
+	$(GEN)/wlr-screencopy-unstable-v1-server-protocol.h
 PROTO_CLIENT_HEADS := \
 	$(GEN)/wayland-client-protocol.h \
 	$(GEN_CLIENT)/xdg-shell-client-protocol.h \
@@ -110,7 +119,9 @@ PROTO_CLIENT_HEADS := \
 	$(GEN_CLIENT)/fractional-scale-v1-client-protocol.h \
 	$(GEN_CLIENT)/cursor-shape-v1-client-protocol.h \
 	$(GEN_CLIENT)/xdg-activation-v1-client-protocol.h \
-	$(GEN_CLIENT)/presentation-time-client-protocol.h
+	$(GEN_CLIENT)/presentation-time-client-protocol.h \
+	$(GEN_CLIENT)/keyboard-shortcuts-inhibit-unstable-v1-client-protocol.h \
+	$(GEN_CLIENT)/idle-inhibit-unstable-v1-client-protocol.h
 PROTO_SERVER_NAMES := xdg-shell xdg-toplevel-icon-v1 xdg-decoration-unstable-v1 \
 	linux-dmabuf-v1 viewporter presentation-time fractional-scale-v1 \
 	cursor-shape-v1 single-pixel-buffer-v1 content-type-v1 \
@@ -203,6 +214,30 @@ $(GEN)/xdg-activation-v1-server-protocol.h: protocols/xdg-activation-v1.xml | $(
 	$(WAYLAND_SCANNER) server-header $< $@
 $(GEN)/xdg-activation-v1-protocol.c: protocols/xdg-activation-v1.xml | $(GEN)
 	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN)/primary-selection-unstable-v1-server-protocol.h: protocols/primary-selection-unstable-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) server-header $< $@
+$(GEN)/primary-selection-unstable-v1-protocol.c: protocols/primary-selection-unstable-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN)/pointer-constraints-unstable-v1-server-protocol.h: protocols/pointer-constraints-unstable-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) server-header $< $@
+$(GEN)/pointer-constraints-unstable-v1-protocol.c: protocols/pointer-constraints-unstable-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN)/relative-pointer-unstable-v1-server-protocol.h: protocols/relative-pointer-unstable-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) server-header $< $@
+$(GEN)/relative-pointer-unstable-v1-protocol.c: protocols/relative-pointer-unstable-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN)/keyboard-shortcuts-inhibit-unstable-v1-server-protocol.h: protocols/keyboard-shortcuts-inhibit-unstable-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) server-header $< $@
+$(GEN)/keyboard-shortcuts-inhibit-unstable-v1-protocol.c: protocols/keyboard-shortcuts-inhibit-unstable-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN)/idle-inhibit-unstable-v1-server-protocol.h: protocols/idle-inhibit-unstable-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) server-header $< $@
+$(GEN)/idle-inhibit-unstable-v1-protocol.c: protocols/idle-inhibit-unstable-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN)/wlr-screencopy-unstable-v1-server-protocol.h: protocols/wlr-screencopy-unstable-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) server-header $< $@
+$(GEN)/wlr-screencopy-unstable-v1-protocol.c: protocols/wlr-screencopy-unstable-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) private-code $< $@
 
 $(GEN_CLIENT)/xdg-shell-client-protocol.h: protocols/xdg-shell.xml | $(GEN_CLIENT)
 	$(WAYLAND_SCANNER) client-header $< $@
@@ -245,6 +280,14 @@ $(GEN_CLIENT)/xdg-activation-v1-client-protocol.c: protocols/xdg-activation-v1.x
 $(GEN_CLIENT)/presentation-time-client-protocol.h: protocols/presentation-time.xml | $(GEN_CLIENT)
 	$(WAYLAND_SCANNER) client-header $< $@
 $(GEN_CLIENT)/presentation-time-client-protocol.c: protocols/presentation-time.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN_CLIENT)/keyboard-shortcuts-inhibit-unstable-v1-client-protocol.h: protocols/keyboard-shortcuts-inhibit-unstable-v1.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) client-header $< $@
+$(GEN_CLIENT)/keyboard-shortcuts-inhibit-unstable-v1-client-protocol.c: protocols/keyboard-shortcuts-inhibit-unstable-v1.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN_CLIENT)/idle-inhibit-unstable-v1-client-protocol.h: protocols/idle-inhibit-unstable-v1.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) client-header $< $@
+$(GEN_CLIENT)/idle-inhibit-unstable-v1-client-protocol.c: protocols/idle-inhibit-unstable-v1.xml | $(GEN_CLIENT)
 	$(WAYLAND_SCANNER) private-code $< $@
 
 # ---- libffi shared for each platform ---------------------------------------
@@ -395,6 +438,12 @@ $(BUILD)/$(1)/lib/liblws.so: \
 		$(BUILD)/$(1)/gen/tearing-control-v1-protocol.o \
 		$(BUILD)/$(1)/gen/xdg-output-unstable-v1-protocol.o \
 		$(BUILD)/$(1)/gen/xdg-activation-v1-protocol.o \
+		$(BUILD)/$(1)/gen/primary-selection-unstable-v1-protocol.o \
+		$(BUILD)/$(1)/gen/pointer-constraints-unstable-v1-protocol.o \
+		$(BUILD)/$(1)/gen/relative-pointer-unstable-v1-protocol.o \
+		$(BUILD)/$(1)/gen/keyboard-shortcuts-inhibit-unstable-v1-protocol.o \
+		$(BUILD)/$(1)/gen/idle-inhibit-unstable-v1-protocol.o \
+		$(BUILD)/$(1)/gen/wlr-screencopy-unstable-v1-protocol.o \
 		$(BUILD)/$(1)/lib/libwayland-server.so $(BUILD)/$(1)/lib/libwayland-client.so \
 		| $(BUILD)/libdrm-$(1)/.stamp
 	@mkdir -p $$(dir $$@)
@@ -413,6 +462,12 @@ $(BUILD)/$(1)/lib/liblws.so: \
 		$(BUILD)/$(1)/gen/tearing-control-v1-protocol.o \
 		$(BUILD)/$(1)/gen/xdg-output-unstable-v1-protocol.o \
 		$(BUILD)/$(1)/gen/xdg-activation-v1-protocol.o \
+		$(BUILD)/$(1)/gen/primary-selection-unstable-v1-protocol.o \
+		$(BUILD)/$(1)/gen/pointer-constraints-unstable-v1-protocol.o \
+		$(BUILD)/$(1)/gen/relative-pointer-unstable-v1-protocol.o \
+		$(BUILD)/$(1)/gen/keyboard-shortcuts-inhibit-unstable-v1-protocol.o \
+		$(BUILD)/$(1)/gen/idle-inhibit-unstable-v1-protocol.o \
+		$(BUILD)/$(1)/gen/wlr-screencopy-unstable-v1-protocol.o \
 		-L$(BUILD)/$(1)/lib -lwayland-server -lwayland-client -lffi -ldrm \
 		$$(LIBS_COMMON) -Wl,--no-undefined -o $$@
 
@@ -503,6 +558,10 @@ $(OUT)/host/test-protocols: tests/test_protocols.c \
 		$(GEN_CLIENT)/xdg-activation-v1-client-protocol.h \
 		$(GEN_CLIENT)/presentation-time-client-protocol.h \
 		$(GEN_CLIENT)/viewporter-client-protocol.h \
+		$(GEN_CLIENT)/keyboard-shortcuts-inhibit-unstable-v1-client-protocol.h \
+		$(GEN_CLIENT)/idle-inhibit-unstable-v1-client-protocol.h \
+		$(GEN_CLIENT)/keyboard-shortcuts-inhibit-unstable-v1-client-protocol.c \
+		$(GEN_CLIENT)/idle-inhibit-unstable-v1-client-protocol.c \
 		$(GEN_CLIENT)/viewporter-client-protocol.c \
 		$(GEN_CLIENT)/xdg-shell-client-protocol.c \
 		$(GEN_CLIENT)/single-pixel-buffer-v1-client-protocol.c \
@@ -525,6 +584,8 @@ $(OUT)/host/test-protocols: tests/test_protocols.c \
 		$(GEN_CLIENT)/cursor-shape-v1-client-protocol.c \
 		$(GEN_CLIENT)/xdg-activation-v1-client-protocol.c \
 		$(GEN_CLIENT)/presentation-time-client-protocol.c \
+		$(GEN_CLIENT)/keyboard-shortcuts-inhibit-unstable-v1-client-protocol.c \
+		$(GEN_CLIENT)/idle-inhibit-unstable-v1-client-protocol.c \
 		$(GEN_CLIENT)/viewporter-client-protocol.c \
 		-L$(BUILD)/host/lib -Wl,-rpath,$(abspath $(BUILD)/host/lib) \
 		-lwayland-client $(LIBS_COMMON) -o $@

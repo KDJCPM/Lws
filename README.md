@@ -23,13 +23,23 @@ Lws **不要求 root**，不会停止 SurfaceFlinger/composer，也不依赖 And
 
 仓库：<https://github.com/KDJCPM/Lws>  
 作者：<https://github.com/KDJCPM>  
-发布：[v0.4.1](https://github.com/KDJCPM/Lws/releases/tag/v0.4.1) · CI：[Actions](https://github.com/KDJCPM/Lws/actions)
+发布：[v0.5.0](https://github.com/KDJCPM/Lws/releases/tag/v0.5.0) · CI：[Actions](https://github.com/KDJCPM/Lws/actions)
 
-> **v0.4.1**：修复真实 GPU 客户端（Mesa `create_immed`）下 dmabuf 参数对象被提前
-> 销毁导致的 `invalid object`；用 Adreno 829 + turnip 实测 `vkmark` 通过 Lws 保持
-> 硬件渲染（约 1 万 FPS）。v0.4.0 用户请升级。
+> **v0.5.0**：补齐 `wl_data_device_manager` 剪贴板/拖放、primary selection、
+> pointer constraints / relative pointer、键盘快捷键与 idle inhibit、`wlr-screencopy`
+> 等协议，并在 `liblws.so` 内实现，不增加外部依赖；`foot` 不再报
+> “no clipboard available”，`wl-copy`/`wl-paste`、`weston-dnd`、`weston-constraints`、
+> `grim` 均已实跑通过。保留 v0.4.1 的 Adreno 829 `vkmark` 硬件渲染能力。
 
 ![最近任务界面](docs/screenshot.png)
+
+桌面协议兼容实测（v0.5.0 headless，见 [`docs/VERIFICATION.md`](docs/VERIFICATION.md)）：
+`weston-dnd` 经 Lws 拖放（MOVE，落点无内容→出现花朵）；`grim` 通过
+`wlr-screencopy` 截取 `weston-simple-shm`：
+
+| 拖放（wl_data_device_manager） | 截屏（wlr-screencopy / grim） |
+|---|---|
+| ![拖放](docs/screenshot-dnd.png) | ![截屏](docs/screenshot-screencopy.png) |
 
 | 真实图标与首字母回退 | 滚动与选中 |
 |---|---|
@@ -92,8 +102,17 @@ Lws **不要求 root**，不会停止 SurfaceFlinger/composer，也不依赖 And
   - `wp_fractional_scale_manager_v1`（preferred_scale 120）；
   - `wp_cursor_shape_manager_v1`、`wp_single_pixel_buffer_manager_v1`、
     `wp_content_type_manager_v1`、`wp_tearing_control_manager_v1`；
-  - `zxdg_output_manager_v1` v3、`xdg_activation_v1`。
-  可用 `wayland-info` 查看完整列表。
+  - `zxdg_output_manager_v1` v3、`xdg_activation_v1`；
+  - `wl_data_device_manager` v3（剪贴板、primary 无关的基础拖放：enter/motion/
+    drop/finish、copy/move/ask 动作协商）与 `zwp_primary_selection_device_manager_v1`；
+  - `zwp_pointer_constraints_v1`（lock/confine、oneshot/persistent、
+    locked/confined/unlocked/unconfined）与 `zwp_relative_pointer_manager_v1`；
+  - `zwp_keyboard_shortcuts_inhibit_manager_v1`（inhibitor 激活时 `Ctrl+End` 交给
+    聚焦客户端，不再打开最近任务）与 `zwp_idle_inhibit_manager_v1`；
+  - `zwlr_screencopy_manager_v1` v3（`grim` 等；按需合成 CPU canvas，支持
+    region/copy_with_damage；不包含父合成器直接显示的 GPU 子表面）。
+  可用 `wayland-info` 查看完整列表（headless 当前 24 个 interface；嵌套且父支持
+  dmabuf 时另有 `zwp_linux_dmabuf_v1`）。
 - **全屏、无装饰窗口模型**：每个 `xdg_toplevel` 铺满整个 output；无标题栏、
   无桌面任务栏；新窗口最小化旧窗口。
 - **最近任务**：`Ctrl+End` 立即进入，无动画；4 列网格、圆形图标、标题、右上角
@@ -152,7 +171,7 @@ bin/lws
 
 ```sh
 # 解压 Linux ARM64 或 Android 10 ARM64 包
-tar -xzf lws-v0.4.1-linux-arm64.tar.gz
+tar -xzf lws-v0.5.0-linux-arm64.tar.gz
 
 # 方式一：环境变量（类似 WLR_BACKENDS=wayland）
 LWS_BACKEND=wayland ./lws/bin/lws
@@ -168,7 +187,7 @@ LWS_BACKEND=wayland ./lws/bin/lws
 `wayland-0` 冲突）：
 
 ```
-Lws 0.4.1 wayland 1080x570
+Lws 0.5.0 wayland 1080x570
 Wayland socket: /run/user/1000/lws-0
 ```
 
@@ -321,6 +340,7 @@ status                          -> ok overview=0 active=0 selected=0 tasks=3 scr
 list                            -> ok 3 foot|hmcl|原神
 key ctrl+end | left | right | up | down | enter | esc | a..z | 0..9 | ...
 click X Y | move X Y | scroll N
+pointerdown [X Y] | pointerup [X Y]   # 按住/释放左键，用于拖放测试
 touch down X Y | touch move X Y | touch up
 swipe X1 Y1 X2 Y2 [steps] [ms]
 screenshot PATH | exit
@@ -346,9 +366,9 @@ v0.2.0 通过 `libgui.so` 的私有 ABI 在 SurfaceFlinger 里创建 root layer�
 （`make check` 跑 569 项套件）：
 
 - **Android 10 ARM64**（`debian:trixie` + Android NDK r27c）：
-  `make android` → `dist/lws-v0.4.1-android10-arm64.tar.gz`；
+  `make android` → `dist/lws-v0.5.0-android10-arm64.tar.gz`；
 - **Linux ARM64**（`debian:bookworm` + `gcc-aarch64-linux-gnu`，glibc 2.36 基线）：
-  `make linux` → `dist/lws-v0.4.1-linux-arm64.tar.gz`；
+  `make linux` → `dist/lws-v0.5.0-linux-arm64.tar.gz`；
 - **Host x86-64**（测试用）：`make host` → `output/host/lws/`；
 - 两个包都走 `scripts/verify-package.sh`：AArch64 ELF、RUNPATH
   `$ORIGIN/../lib`、非系统 `NEEDED` 全部在 `lib/`、包内无 Java/Android 显示库。
@@ -376,13 +396,24 @@ CI 测试 job 对同一份代码跑四遍完整套件（每次 **569 项检查**
 
 同一测试 job 还运行 **协议冒烟测试**（`tests/protocol-smoke.sh`）：
 
-- `wayland-info` 检查 17+ 个 global；
+- `wayland-info` 检查 24 个 global（含新增的剪贴板、primary、pointer constraints、
+  relative pointer、快捷键/idle inhibit、screencopy）；
 - `tests/test-protocols`：`wp_fractional_scale`、`wp_single_pixel_buffer`、
   `wp_content_type`、`wp_tearing_control`、`wp_cursor_shape`、
   `xdg_activation`、`wp_presentation`、`wl_subcompositor` + `wp_viewporter`
-  （shm 子表面裁剪/缩放后精确落位）；
+  （shm 子表面裁剪/缩放后精确落位），以及快捷键 inhibit 的端到端验证
+  （inhibitor 激活时 `Ctrl+End` 到达客户端；释放后 `Ctrl+End` 打开 Lws 概览）；
 - `weston-subsurfaces`、`weston-scaler`、`weston-presentation-shm`、
   `weston-simple-shm` 在 Lws 上运行并做像素断言。
+
+同一 job 还运行 **桌面兼容冒烟测试**（`tests/compat-smoke.sh`）：
+
+- `wl-copy` → `wl-paste` 剪贴板与 `--primary` 主选择区往返（含 UTF-8）；
+- `foot` 通过 Lws 剪贴板复制/粘贴（无 “no clipboard available”）；
+- `grim` 通过 `wlr-screencopy` 截屏并断言尺寸/颜色；
+- `weston-constraints` 产生 confine/lock 与 relative_motion；
+- `weston-dnd` 完成一次 MOVE 拖放（数据面 + 截图落点断言）；
+- 全程断言 Lws 日志无 `error in client communication`/`invalid object`。
 
 另有 **DRM/KMS VM 冒烟**（QEMU virtio-gpu）和本地可复现的 **GPU 嵌套直通测试**：
 
@@ -417,12 +448,29 @@ Wayland、GPU/dmabuf 直通、协议和后端依赖链的设计见
   显示的设备上测试 DRM。
 - **单输出、单可见窗口**：不支持多显示器、窗口移动/缩放/平铺、旋转（使用模组
   自然方向）；`xdg_popup` 为立即关闭的占位。
-- **尚未实现的协议**：`wl_data_device_manager`（剪贴板/拖放）、输入法
-  （text-input/input-method）、layer-shell、Xwayland、`zwp_pointer_constraints_v1`/
-  `zwp_relative_pointer_v1`（游戏指针锁定）、tablet-v2、output-management、
-  screencopy、idle-inhibit、gamma、foreign-toplevel 等。`wl_subcompositor` 的
-  同步提交按立即生效处理（不缓存到父表面提交）；`wp_fractional_scale` 固定
-  120；`wp_cursor_shape` 接受请求但始终画 Lws 软件箭头。
+- **剪贴板/拖放边界**：`wl_data_device_manager` v3 支持剪贴板与基础 DnD
+  （copy/move/ask 动作、enter/motion/drop/finish、失败/取消）；`start_drag` 的
+  拖拽图标不渲染，DnD 仅限 Lws 表面之间（不跨父合成器/外部应用）。selection
+  按协议在获得键盘焦点前/聚焦期间下发；`wl-clipboard` 的剪贴板工具通过临时
+  popup 面获得焦点，因此可正常复制/粘贴。`zwp_primary_selection_device_manager_v1`
+  为主选择区提供同样的数据源/offer 语义。
+- **输入扩展边界**：pointer constraints 按 pointer focus 激活 lock/confine，
+  lock 时隐藏软件光标并发送 relative motion；confine 不额外裁剪（全屏 output
+  即边界）；`set_region`/`set_cursor_position_hint` 接受但忽略。快捷键 inhibit
+  仅在聚集表面激活时拦截 Lws 的 `Ctrl+End`；`zwp_idle_inhibit_manager_v1` 接受
+  inhibitor（Lws 本身没有自动 idle 计时器/屏幕关闭）。没有 pointer gestures、
+  tablet-v2、virtual keyboard/pointer。
+- **截屏边界**：`wlr-screencopy` 只捕获 Lws CPU canvas（UI/shm 客户端）；嵌套
+  模式下父合成器直接显示的 GPU dmabuf 子表面不在截屏/录屏内，且不提供
+  linux-dmabuf 输出或 y-invert 标志。
+- **尚未实现的协议**：输入法（text-input/input-method）、layer-shell、Xwayland、
+  output-management、foreign-toplevel（wlr/ext 及 taskbar 协议）、data-control
+  （wlr/ext 剪贴板管理器协议；`wl-copy`/`wl-paste` 已通过 core data-device 工作）、
+  idle-notify、gamma、session-lock、export-dmabuf、显式同步/dmabuf feedback。
+  `wl_subcompositor` 的同步提交按立即生效处理（不缓存到父表面提交）；
+  `wp_fractional_scale` 固定 120；`wp_cursor_shape` 接受请求但始终画 Lws 软件箭头。
+  `wp_viewporter` 对象在 wl_surface 销毁后保留到客户端 destroy（符合协议
+  `no_surface` 语义）。
 - **嵌套窗口固定尺寸**：`--size` 固定 min/max，父合成器运行中改窗口大小不会
   调整 Lws canvas；重开即可。
 - **输入**：使用标准 Linux evdev（不需要 libinput）和内置美式 XKB keymap；没有
@@ -445,7 +493,12 @@ Wayland、GPU/dmabuf 直通、协议和后端依赖链的设计见
   v0.4.0 新增 vendored XML：`linux-dmabuf-v1`、`viewporter`、`presentation-time`、
   `fractional-scale-v1`、`cursor-shape-v1`、`single-pixel-buffer-v1`、
   `content-type-v1`、`tearing-control-v1`、`xdg-output-unstable-v1`、
-  `xdg-activation-v1`）。
+  `xdg-activation-v1`；v0.5.0 新增：`primary-selection-unstable-v1`、
+  `pointer-constraints-unstable-v1`、`relative-pointer-unstable-v1`、
+  `keyboard-shortcuts-inhibit-unstable-v1`、`idle-inhibit-unstable-v1`、
+  `wlr-screencopy-unstable-v1`，核心 `wl_data_device_manager` 来自
+  `third_party/wayland/wayland.xml`）。
+- [wlroots](https://gitlab.freedesktop.org/wlroots/wlroots)（MIT）：`wlr-screencopy-unstable-v1.xml`（XML 内嵌版权与许可）。
 - [libdrm](https://gitlab.freedesktop.org/mesa/drm)（MIT）。
 - [libffi](https://github.com/libffi/libffi)（MIT）。
 - [stb](https://github.com/nothings/stb)（public domain / MIT）。

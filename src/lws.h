@@ -17,7 +17,7 @@
 #include <xdg-shell-server-protocol.h>
 #include <xdg-toplevel-icon-v1-server-protocol.h>
 
-#define LWS_VERSION "0.4.1"
+#define LWS_VERSION "0.5.0"
 #define LWS_MAX_INPUTS 24
 #define LWS_COLS 4
 
@@ -181,6 +181,10 @@ struct lws_surface {
   /* wp_content_type_v1 / wp_tearing_control_v1 hints. */
   uint32_t content_type;
   bool tearing_hint;
+
+  /* zwp_keyboard_shortcuts_inhibit_manager_v1: while set, Lws does not
+   * intercept its own Ctrl+End shortcut for this (active) surface. */
+  bool shortcuts_inhibited;
 };
 
 /* A mapped xdg_toplevel. Lws keeps exactly one active (visible) window and
@@ -297,6 +301,9 @@ struct lws {
   void *input_state;
   void *control_state;
   struct lws_extra_protocols *extra;
+  void *data_state;
+  void *pointer_ext_state;
+  void *screencopy_state;
 
   /* Cached time for the recent-tasks header. */
   char clock_text[16];
@@ -425,6 +432,26 @@ struct lws_canvas;
 void lws_render_surface_tree(struct lws *lws, struct lws_surface *surface,
                              struct lws_canvas *canvas, double x, double y,
                              double width, double height, int depth);
+
+/* --- data_device.c: wl_data_device_manager + primary selection --- */
+void lws_data_device_init(struct lws *lws);
+void lws_data_device_destroy(struct lws *lws);
+void lws_data_device_focus_changed(struct lws *lws);
+void lws_data_device_pointer_motion(struct lws *lws);
+bool lws_data_device_pointer_button(struct lws *lws, uint32_t button,
+                                    bool pressed);
+
+/* --- pointer_ext.c: pointer constraints, relative pointer, shortcuts/idle inhibit --- */
+void lws_pointer_ext_init(struct lws *lws);
+void lws_pointer_ext_destroy(struct lws *lws);
+bool lws_pointer_ext_locked(struct lws *lws);
+void lws_pointer_ext_motion(struct lws *lws, double dx, double dy);
+void lws_pointer_ext_surface_gone(struct lws *lws, struct lws_surface *surface);
+void lws_pointer_ext_focus_changed(struct lws *lws);
+
+/* --- screencopy.c: wlr-screencopy-unstable-v1 --- */
+void lws_screencopy_init(struct lws *lws);
+void lws_screencopy_destroy(struct lws *lws);
 
 /* --- main.c / probe.c helpers --- */
 int lws_main(int argc, char **argv);

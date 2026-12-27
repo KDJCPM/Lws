@@ -541,6 +541,9 @@ void lws_focus_refresh(struct lws *lws) {
   } else if (lws->touch_focus != want) {
     touch_cancel(lws);
   }
+
+  lws_data_device_focus_changed(lws);
+  lws_pointer_ext_focus_changed(lws);
 }
 
 void lws_seat_surface_gone(struct lws *lws, struct lws_surface *surface) {
@@ -563,6 +566,9 @@ void lws_seat_surface_gone(struct lws *lws, struct lws_surface *surface) {
   }
   if (lws->touch_focus == res)
     touch_cancel(lws);
+  lws_pointer_ext_surface_gone(lws, surface);
+  lws_pointer_ext_focus_changed(lws);
+  lws_data_device_focus_changed(lws);
 }
 
 /* ---- keyboard input (evdev) ----------------------------------------------- */
@@ -577,8 +583,13 @@ void lws_input_key(struct lws *lws, uint32_t code, bool pressed) {
   /* Ctrl+End enters or leaves recent tasks on the initial press only. The End
    * press (and its release, and repeats) never reach a client. Ctrl itself is
    * tracked like any other modifier so a client that gains focus while Ctrl is
-   * still held learns about it through its enter/modifiers events. */
-  if (code == KEY_END && pressed && !was_down && lws->ctrl_down) {
+   * still held learns about it through its enter/modifiers events.
+   * A client holding zwp_keyboard_shortcuts_inhibit receives the shortcut. */
+  const bool shortcuts_inhibited =
+      !lws->overview && lws->active && lws->active->surface &&
+      lws->active->surface->shortcuts_inhibited;
+  if (!shortcuts_inhibited && code == KEY_END && pressed && !was_down &&
+      lws->ctrl_down) {
     bits_set(seat_state.swallowed_keys, code, true);
     if (lws->overview)
       lws_overview_leave(lws, true);
@@ -664,12 +675,23 @@ void lws_input_key(struct lws *lws, uint32_t code, bool pressed) {
 
 /* ---- pointer input -------------------------------------------------------- */
 
-static void pointer_motion_common(struct lws *lws) {
+static void pointer_motion_common(struct lws *lws, double dx, double dy) {
   lws_focus_refresh(lws);
+  lws_data_device_pointer_motion(lws);
+  if (lws_pointer_ext_locked(lws)) {
+    /* Pointer lock: no absolute motion is delivered and the software cursor is
+     * hidden (render.c). The raw pointer position still advances so successive
+     * absolute input events (e.g. from a nested parent) produce correct
+     * relative deltas, and the cursor reappears where the pointer would be. */
+    lws_pointer_ext_motion(lws, dx, dy);
+    lws_schedule_repaint(lws);
+    return;
+  }
   if (lws->overview)
     lws_overview_pointer_motion(lws, lws->pointer_x, lws->pointer_y);
   else
     pointer_send_motion(lws);
+  lws_pointer_ext_motion(lws, dx, dy);
   /* The software cursor follows pointer_x/y; make sure it is redrawn. */
   lws_schedule_repaint(lws);
 }
@@ -677,19 +699,27 @@ static void pointer_motion_common(struct lws *lws) {
 void lws_input_pointer_motion(struct lws *lws, double dx, double dy) {
   if (!lws || !seat_state.ready)
     return;
-  lws->pointer_x = clamp_coord(lws->pointer_x + dx, lws->output.width);
-  lws->pointer_y = clamp_coord(lws->pointer_y + dy, lws->output.height);
+  double nx = clamp_coord(lws->pointer_x + dx, lws->output.width);
+  double ny = clamp_coord(lws->pointer_y + dy, lws->output.height);
+  double rdx = nx - lws->pointer_x;
+  double rdy = ny - lws->pointer_y;
+  lws->pointer_x = nx;
+  lws->pointer_y = ny;
   lws->pointer_visible = true;
-  pointer_motion_common(lws);
+  pointer_motion_common(lws, rdx, rdy);
 }
 
 void lws_input_pointer_motion_abs(struct lws *lws, double x, double y) {
   if (!lws || !seat_state.ready)
     return;
-  lws->pointer_x = clamp_coord(x, lws->output.width);
-  lws->pointer_y = clamp_coord(y, lws->output.height);
+  double nx = clamp_coord(x, lws->output.width);
+  double ny = clamp_coord(y, lws->output.height);
+  double rdx = nx - lws->pointer_x;
+  double rdy = ny - lws->pointer_y;
+  lws->pointer_x = nx;
+  lws->pointer_y = ny;
   lws->pointer_visible = true;
-  pointer_motion_common(lws);
+  pointer_motion_common(lws, rdx, rdy);
 }
 
 void lws_input_pointer_button(struct lws *lws, uint32_t button, bool pressed) {
@@ -706,6 +736,15 @@ void lws_input_pointer_button(struct lws *lws, uint32_t button, bool pressed) {
   /* The button may reveal the cursor or change overview selection; coalesced. */
   lws_schedule_repaint(lws);
   lws_focus_refresh(lws);
+  if (lws_data_device_pointer_button(lws, button, pressed)) {
+    /* The DnD grab consumed the button. Forget the press/release bookkeeping
+     * so the next click after the drag is forwarded normally. */
+    if (track) {
+      bits_set(seat_state.buttons_client, button, false);
+      bits_set(seat_state.buttons_swallow, button, false);
+    }
+    return;
+  }
 
   if (lws->overview) {
     if (track) {

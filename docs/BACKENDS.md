@@ -1,6 +1,6 @@
 # Standard display backends
 
-Lws v0.4.1 is a standard Wayland compositor. It has no SurfaceFlinger/libgui
+Lws v0.5.0 is a standard Wayland compositor. It has no SurfaceFlinger/libgui
 code, does not require root, and never stops Android services. Display output
 comes from one of three backends selected with `--backend` (or `LWS_BACKEND`).
 On top of the backends Lws exposes a set of standard protocols; in nested mode
@@ -312,6 +312,44 @@ server, control socket, screenshots and recording are fully functional.
 - **`xdg_activation_v1`**: issues tokens through `xdg_activation_token_v1.done`
   and maps `activate(token, surface)` to the matching toplevel via
   `lws_activate_toplevel()` (leaves the overview).
+- **Clipboard, drag-and-drop and primary selection** (`src/data_device.c`):
+  `wl_data_device_manager` v3 and `zwp_primary_selection_device_manager_v1` v1.
+  Sources/offers are refcounted by selection, DnD and client-owned resource
+  lifetime; selection offers follow keyboard focus (sent before `enter` and on
+  set while focused, cleared on focus loss) as required by the core protocol,
+  which is what `foot` and `wl-clipboard` expect. `wl_data_source.send` /
+  `zwp_primary_selection_source_v1.send` forward the receiver's fd; the request
+  fd is closed in Lws after the event (the event closure owns a dup), so pipes
+  see EOF. DnD implements `start_drag`, target `enter`/`motion`/`drop`/`leave`,
+  `accept`, `receive`, `set_actions`, `finish`, source `target`/`action`/
+  `dnd_drop_performed`/`dnd_finished`/`cancelled`; copy/move/ask is negotiated
+  from source/destination masks. The drag icon is ignored and DnD is limited to
+  Lws surfaces. `--control` has `pointerdown`/`pointerup` for deterministic
+  tests.
+- **Pointer constraints and relative pointer** (`src/pointer_ext.c`):
+  `zwp_pointer_constraints_v1` lock/confine objects are activated only while
+  the pointer focuses their surface (sending `locked`/`confined` and
+  `unlocked`/`unconfined`), oneshot constraints become defunct after
+  deactivation, and a locked pointer suppresses absolute motion, hides the
+  software cursor and delivers deltas through `zwp_relative_pointer_v1`
+  (`relative_motion` with hi/lo microsecond timestamps). `set_region` and
+  `set_cursor_position_hint` are accepted but not applied; confine is the output
+  bounds. The same module implements `zwp_keyboard_shortcuts_inhibit_manager_v1`
+  (inhibitors receive `active`/`inactive` with keyboard focus; while active Lws
+  forwards `Ctrl+End` to the focused client instead of opening recent tasks) and
+  `zwp_idle_inhibit_manager_v1` (objects accepted; Lws has no idle timer/screen
+  dimming to inhibit).
+- **Screencopy** (`src/screencopy.c`): `zwlr_screencopy_manager_v1` v3
+  `capture_output`/`capture_output_region`; frames advertise one XRGB8888
+  wl_shm buffer, support `copy`/`copy_with_damage` (full-region damage) and
+  return `flags`/`ready` or `failed`. Copy renders the Lws CPU canvas on demand
+  (compositing overview, UI and shm clients); parent-displayed GPU dmabufs are
+  not part of the canvas. `linux_dmabuf` output and y-invert are not offered.
+- **wp_viewporter lifetime**: a destroyed `wl_surface` detaches its
+  `wp_viewport` but the compositor keeps the client-owned object alive until
+  `wp_viewport.destroy`; requests other than destroy raise `no_surface`, as the
+  protocol requires. This fixed `foot`'s surface-then-viewport shutdown sequence
+  (`invalid object`).
 - `cursor-shape-v1`'s generated request table references
   `zwp_tablet_tool_v2_interface`; Lws does not expose tablet-v2 and provides a
   link-time stub for that symbol (clients cannot call `get_tablet_tool_v2`
@@ -364,11 +402,15 @@ bin/lws
   state is cleared by disabling active planes in the initial atomic request (or
   legacy plane disable). Not yet tested on a physical Android msm panel.
 - **Single output/window**: no multi-monitor, rotation, window move/resize;
-  `xdg_popup` is a stub. Not implemented: clipboard/DnD
-  (`wl_data_device_manager`), IME/text-input, layer-shell, Xwayland, pointer
-  constraints/relative pointer, tablet-v2, output-management, screencopy,
-  idle-inhibit, gamma, foreign-toplevel. Subsurface sync is immediate;
-  fractional scale is fixed at 120; cursor shapes are advisory.
+  `xdg_popup` is a stub. Not implemented: IME/text-input, layer-shell, Xwayland,
+  tablet-v2, output-management, foreign-toplevel (wlr/ext), data-control
+  (wlr/ext), idle-notify, gamma, session-lock, export-dmabuf, virtual
+  keyboard/pointer. Clipboard/DnD supports core `wl_data_device_manager` v3 +
+  primary selection only (no drag icon, internal surfaces only). Pointer
+  constraints/relative pointer, keyboard-shortcuts/idle inhibit and
+  wlr-screencopy are implemented with the boundaries described above.
+  Subsurface sync is immediate; fractional scale is fixed at 120; cursor shapes
+  are advisory.
 - **Nested window fixed size**: `--size` sets min/max; parent resizes are not
   applied to the canvas (restart with another size).
 - **Input**: standard evdev + built-in US XKB keymap; no libinput gestures;

@@ -1,9 +1,17 @@
-# 验证记录（v0.4.1：GPU/dmabuf 直通 + 标准协议扩展）
+# 验证记录（v0.5.0：剪贴板/拖放等桌面协议补全；保持 GPU/dmabuf 直通）
 
-本页记录 Lws **v0.4.1** 的构建与测试证据。v0.4.0 在 v0.3.0 的标准后端
-（DRM/KMS、嵌套 Wayland、headless）之上增加了嵌套 **GPU/dmabuf 直通** 和一组
-标准协议；**v0.4.1 修复了真实 GPU 客户端（Mesa `create_immed`）暴露的 dmabuf
-参数对象生命周期错误**（详见下文“真实 Adreno 验证”），v0.4.0 用户应升级。
+本页记录 Lws **v0.5.0** 的构建与测试证据。v0.5.0 在 v0.4.1 的 DRM/KMS、嵌套
+Wayland、headless 后端与 GPU/dmabuf 直通之上，补全了 `foot`/`wl-clipboard`/
+`grim`/`weston-dnd`/`weston-constraints` 使用的标准桌面协议：
+`wl_data_device_manager` v3（剪贴板 + 基础 DnD）、primary selection、pointer
+constraints / relative pointer、keyboard-shortcuts/idle inhibit、`wlr-screencopy`；
+并修复了 `wp_viewport` 在 wl_surface 销毁后被提前移除导致 `foot` 退出时
+`invalid object` 的问题。全部新增代码在 `liblws.so` 内，不增加外部依赖或包体积
+量级（Linux ARM64 包 8,452,162 字节，较 v0.4.1 +38 KB）。
+
+v0.4.0 阶段增加了嵌套 **GPU/dmabuf 直通** 和一组标准协议；v0.4.1 修复了真实
+GPU 客户端（Mesa `create_immed`）暴露的 dmabuf 参数对象生命周期错误（详见下文
+“真实 Adreno 验证”）；v0.5.0 保留并回归这些能力。
 
 没有 root 检查、没有 SurfaceFlinger/composer 停止、没有 `libgui`/`libandroid`/
 Java；Android 10 包仍是标准无 root Wayland 合成器。
@@ -12,17 +20,18 @@ Java；Android 10 包仍是标准无 root Wayland 合成器。
 
 - 工作流：[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
 - **Android 10 ARM64 包**（`debian:trixie` + NDK r27c）：
-  `make android` → `dist/lws-v0.4.1-android10-arm64.tar.gz`
+  `make android` → `dist/lws-v0.5.0-android10-arm64.tar.gz`
 - **Linux ARM64 包**（`debian:bookworm` + `gcc-aarch64-linux-gnu`，glibc 2.36 基线）：
-  `make linux` → `dist/lws-v0.4.1-linux-arm64.tar.gz`
+  `make linux` → `dist/lws-v0.5.0-linux-arm64.tar.gz`
 - 包结构不变：`lws/bin/lws`（RUNPATH `$ORIGIN/../lib`）+ `lws/lib/{liblws.so,
   libwayland-server.so, libwayland-client.so, libdrm.so*, libffi.so*}`；
   无 Android 显示库/Java。两个 build job 运行
   [`scripts/verify-package.sh`](../scripts/verify-package.sh)。
-- v0.4.0/0.4.1 新增协议代码都在 `liblws.so` 内，不增加外部依赖；新 XML 来自
-  wayland-protocols（MIT，`protocols/COPYING-wayland-protocols`）。
+- v0.4.0/0.4.1/0.5.0 新增协议代码都在 `liblws.so` 内，不增加外部依赖；新 XML 来自
+  wayland-protocols（MIT，`protocols/COPYING-wayland-protocols`）；核心
+  `wl_data_device_manager` 来自 `third_party/wayland/wayland.xml`。
 
-当前发布：[v0.4.1](https://github.com/KDJCPM/Lws/releases/tag/v0.4.1)（SHA 见文末）。
+当前发布：[v0.5.0](https://github.com/KDJCPM/Lws/releases/tag/v0.5.0)（SHA 见文末）。
 
 ## 用户报告的问题与修复
 
@@ -72,6 +81,24 @@ v0.4.0 还修复了：`surface->image` 被误用作“有内容/可映射”导�
 所以 v0.4.0 的本地 GPU 脚本没有暴露该问题；`scripts/gpu-vkmark-test.sh` 现在
 覆盖 `create_immed` 路径。
 
+**v0.5.0 用户报告与修复**：`WAYLAND_DISPLAY=.../lws-0 foot` 报
+`err: wayland.c:1853: no clipboard available (wl_data_device_manager not implemented by server)`。
+新增 `src/data_device.c`（`wl_data_device_manager` v3 + primary selection）后该
+错误消失（foot 仅剩未实现 text-input 的 IME 提示）。实现过程中修复了两个真实
+互操作问题：
+
+1. `wl_data_offer` 的 `data_offer`/`enter` 事件必须先于 `wl_data_offer.offer`；
+   否则 `wl-paste` 会把未知对象的事件丢弃甚至崩溃。
+2. 转发 `wl_data_offer.receive` 的 fd 时，服务端必须关闭请求 fd（libwayland 会
+   为出站事件 dup 一个）；不关闭会让 Lws 持有管道写端，`wl-paste`/`cat` 永远
+   等不到 EOF 而挂起。
+3. `foot` 退出时先销毁 `wl_surface` 再销毁 `wp_viewport`；按 viewporter 协议，
+   合成器必须保留 `wp_viewport` 对象直到客户端 destroy（此前 Lws 提前销毁，
+   foot 报 `invalid object 23`）。现在 surface 销毁只解除关联，后续请求报
+   `no_surface`。
+4. 选区 offer 按协议跟随键盘焦点发送；`wl-clipboard` 的 `wl-paste` 会创建临时
+   popup 面取得焦点，因此不能向未聚焦客户端提前发送 selection。
+
 ## 自动化测试：四遍完整套件（569 项）
 
 测试 job 对同一份纯 C 代码运行四遍完整 [`tests/suite.py`](../tests/suite.py)：
@@ -103,16 +130,19 @@ CI 最近一次全绿：**v0.4.1 tag 运行
 
 ```
 == protocol smoke ==
-PASS globals (17 interfaces)
+PASS globals (24 interfaces)
 protocol-test: OK fractional=120 token=lws-1-1 single_pixel=1 content=1 tearing=1 cursor=1 presentation=1 clock=1 subsurf=1
+protocol-test: READY inhibit=1 idle=1
+protocol-test: RELEASED key1=1
+protocol-test: INHIBIT_OK key1=1 key2=0 leave=1 idle=1
 PASS single-pixel + shm subsurface/viewporter (red=448000, green=32000, child at 20,30 200x160)
 PASS subsurf client rendered
 PASS scaler client rendered
 PASS presentation client rendered
 PASS simple-shm client rendered
-PASS subsurfaces render (nonblack=480000/480000, unique=11448)
+PASS subsurfaces render (nonblack=480000/480000, unique=11503)
 PASS viewporter render (red=276019, blue=190160, unique=190)
-PASS presentation render (nonblack=385028/480000, unique=1066)
+PASS presentation render (nonblack=384912/480000, unique=1371)
 PASS simple-shm render (nonblack=480000/480000, unique=3269)
 PASS presentation feedback timings present
 protocol smoke: PASS
@@ -124,7 +154,11 @@ protocol smoke: PASS
   `wp_fractional_scale_manager_v1`、`wp_cursor_shape_manager_v1`、
   `wp_single_pixel_buffer_manager_v1`、`wp_content_type_manager_v1`、
   `wp_tearing_control_manager_v1`、`zxdg_output_manager_v1`、
-  `xdg_activation_v1` 等 17 个 interface（headless）；
+  `xdg_activation_v1`、`wl_data_device_manager` v3、
+  `zwp_primary_selection_device_manager_v1`、`zwp_relative_pointer_manager_v1`、
+  `zwp_pointer_constraints_v1`、`zwp_keyboard_shortcuts_inhibit_manager_v1`、
+  `zwp_idle_inhibit_manager_v1`、`zwlr_screencopy_manager_v1` 等 **24 个
+  interface**（headless）；
 - **[`tests/test_protocols.c`](../tests/test_protocols.c)**：
   - `wp_single_pixel_buffer_manager_v1` 红色 1×1 buffer 铺满输出；
   - `wl_subcompositor` 子表面（shm 绿色）+ `wp_viewporter`
@@ -133,6 +167,11 @@ protocol smoke: PASS
   - `wp_presentation` 收到 `presented`（clock id 1）；
   - `wp_fractional_scale` preferred_scale 120；`wp_content_type`、
     `wp_tearing_control`、`wp_cursor_shape`、`xdg_activation` 无协议错误；
+  - `zwp_keyboard_shortcuts_inhibit_manager_v1`：inhibitor active 时 control
+    发送 `Ctrl+End`，客户端收到 `KEY_END` 且 Lws 不进入概览；客户端释放
+    inhibitor 后再次 `Ctrl+End`，Lws 进入概览并向客户端发送 `wl_keyboard.leave`，
+    客户端未收到第二次按键（`INHIBIT_OK key1=1 key2=0 leave=1 idle=1`）；
+    `zwp_idle_inhibit_manager_v1` 创建 inhibitor 无协议错误；
 - 真实 weston 客户端：`weston-subsurfaces`（递归子表面，见
   [screenshot-subsurfaces.png](screenshot-subsurfaces.png)）、`weston-scaler`
   （viewporter，见 [screenshot-scaler.png](screenshot-scaler.png)）、
@@ -140,6 +179,41 @@ protocol smoke: PASS
   另手动运行 `weston-terminal`。
 - 本地 `wayland-info` 在嵌套（父 weston GL）下额外显示
   `zwp_linux_dmabuf_v1 version 3`、76 个 format/modifier 组合。
+
+## 桌面兼容测试（v0.5.0，本地）
+
+[`tests/compat-smoke.sh`](../tests/compat-smoke.sh) 在 headless Lws 上运行真实工具
+（`foot`、`wl-clipboard`、`grim`、`weston-constraints`、`weston-dnd`、
+`weston-simple-shm`），每次断言 Lws 日志无 `error in client communication` /
+`invalid object`：
+
+```
+== desktop compatibility smoke ==
+PASS wl_data_device_manager clipboard and primary selection round trip
+PASS foot connects, copies and pastes through the Lws clipboard
+PASS grim/wlr-screencopy (800x600, unique=3269)
+PASS pointer constraints (confine/lock) and relative pointer motion
+PASS drag-and-drop (drop area pixels 0 -> 1244)
+PASS no client protocol errors
+compat smoke: PASS
+```
+
+具体覆盖：
+
+| 工具/协议 | 验证内容 | 结果 |
+|---|---|---|
+| `wl-copy` → `wl-paste` | `wl_data_device_manager` 剪贴板（UTF-8 `lws-clipboard-文字`）与 `wl_data_source.send` fd 转发/EOF | PASS |
+| `wl-copy --primary` → `wl-paste --primary` | `zwp_primary_selection_device_manager_v1`（`lws-primary-文字`） | PASS |
+| `foot` | 终端连接、启动、`wl-copy`/`wl-paste` 子进程在 foot 焦点下复制/粘贴；无 `no clipboard available` | PASS（仅 text-input 未实现的 IME 提示） |
+| `grim` + `weston-simple-shm` | `wlr-screencopy` v3 `capture_output`/`copy` 到 wl_shm，800×600、3269 色；见 [screenshot-screencopy.png](screenshot-screencopy.png) | PASS |
+| `weston-constraints` | control 点击产生 `confined()`→`locked()`，锁定后移动产生 `relative_motion(120,60)`；无协议错误 | PASS |
+| `weston-dnd` | 真实 DnD：`start_drag` → `set_actions(3,2)` → `accept`/`target` → `action(2)` → `drop()` → `receive` → `send` → `finish()` → `dnd_finished()`；MOVE 将花朵从源网格移到落点，落点非黑像素 0→1244；见 [screenshot-dnd.png](screenshot-dnd.png) | PASS |
+
+实现要点与边界见 [`BACKENDS.md`](BACKENDS.md)：选区 offer 按核心协议跟随键盘
+焦点；DnD 图标不渲染、仅 Lws 表面之间；pointer constraints 按 pointer focus
+激活、lock 隐藏软件光标并转发 relative motion；screencopy 只捕获 CPU canvas
+（父合成器直接显示的 GPU dmabuf 不在其中）；`zwp_idle_inhibit` 接受对象但 Lws
+没有自动 idle/息屏计时器。
 
 ## 真实 Adreno 829 GPU 验证（v0.4.1，容器）
 
@@ -249,7 +323,7 @@ DRM backend 未改动；v0.4.1 CI 会重新运行该 job。
   Android msm DRM（无 card0）。
 - 真实 Adreno 测试需要容器内额外准备 Mesa 27 Vulkan + `tva` shim + Wayland 1.26
   + `libdisplay-info`（见上）；这不是 Lws 发布包的一部分。用户 Termux 环境已有
-  自己的 Adreno/Mesa 配置，只需替换 Lws 二进制为 v0.4.1。
+  自己的 Adreno/Mesa 配置，只需替换 Lws 二进制为 v0.5.0。
 - 本地 `make host` 构建 host 版用于测试；Android/Linux ARM64 发布包由 CI 交叉
   构建并在 qemu 中测试。
 - 嵌套父合成器不是 labwc/KWin，而是 weston 13；`wl_subcompositor`、dmabuf、
@@ -257,15 +331,22 @@ DRM backend 未改动；v0.4.1 CI 会重新运行该 job。
 - `--screenshot`/`--record` 不包含父合成器直接显示的 GPU 画面；GPU 验证使用
   父合成器截图（`weston --debug` + `weston-screenshooter`）。
 
-## 未实现/限制（v0.4.1）
+## 未实现/限制（v0.5.0）
 
 - DRM/headless 后端仍为 CPU 软件合成（dumb + wl_shm），不暴露 dmabuf；无直接
-  scanout。
-- dmabuf 仅嵌套、仅顶层表面；无 dmabuf 子表面、dmabuf feedback、显式同步；
-  CPU 截图/录屏不含 GPU 画面。
-- 未实现：`wl_data_device_manager`（剪贴板/DnD）、输入法、layer-shell、Xwayland、
-  pointer constraints/relative pointer、tablet-v2、output-management、screencopy、
-  idle-inhibit、gamma、foreign-toplevel。
+  scanout。screencopy 只捕获 CPU canvas；父合成器直接显示的 GPU dmabuf 不在
+  截图/录屏中。
+- dmabuf 仅嵌套、仅顶层表面；无 dmabuf 子表面、dmabuf feedback、显式同步。
+- 桌面协议已实现：`wl_data_device_manager` v3（剪贴板 + 基础 DnD，无拖拽图标、
+  仅 Lws 表面间）、primary selection、`zwp_pointer_constraints_v1`（lock/confine，
+  region/hint 忽略）、`zwp_relative_pointer_manager_v1`、
+  `zwp_keyboard_shortcuts_inhibit_manager_v1`、`zwp_idle_inhibit_manager_v1`
+  （无 idle 计时器）、`zwlr_screencopy_manager_v1` v3（CPU canvas、无 dmabuf/
+  y-invert）。
+- 未实现：输入法（text-input/input-method）、layer-shell、Xwayland、tablet-v2、
+  output-management、foreign-toplevel（wlr/ext）、data-control（wlr/ext；
+  `wl-clipboard` 已通过 core data-device 工作）、idle-notify、gamma、
+  session-lock、export-dmabuf、virtual keyboard/pointer。
 - `wl_subcompositor` 同步子表面按立即生效处理；`wp_fractional_scale` 固定 120；
   `wp_cursor_shape` 只接受请求，光标仍是 Lws 软件箭头。
 - 其余同 v0.3.0：单输出/单窗口、无旋转、嵌套固定尺寸、evdev + 内置 US keymap、

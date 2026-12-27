@@ -36,6 +36,11 @@ static void viewport_set_source(struct wl_client *client,
   struct lws_viewport *vp = wl_resource_get_user_data(resource);
   if (!vp)
     return;
+  if (!vp->surface) {
+    wl_resource_post_error(resource, WP_VIEWPORT_ERROR_NO_SURFACE,
+                           "wl_surface was destroyed");
+    return;
+  }
   double fx = wl_fixed_to_double(x);
   double fy = wl_fixed_to_double(y);
   double fw = wl_fixed_to_double(width);
@@ -67,6 +72,11 @@ static void viewport_set_destination(struct wl_client *client,
   struct lws_viewport *vp = wl_resource_get_user_data(resource);
   if (!vp)
     return;
+  if (!vp->surface) {
+    wl_resource_post_error(resource, WP_VIEWPORT_ERROR_NO_SURFACE,
+                           "wl_surface was destroyed");
+    return;
+  }
   bool reset = width == -1 && height == -1;
   if (!reset && (width <= 0 || height <= 0)) {
     wl_resource_post_error(resource, WP_VIEWPORT_ERROR_BAD_VALUE,
@@ -181,13 +191,12 @@ void lws_viewport_surface_destroyed(struct lws_surface *surface) {
     return;
   struct lws_viewport *vp = surface->viewport;
   surface->viewport = NULL;
-  if (vp->resource) {
-    struct wl_resource *res = vp->resource;
-    vp->resource = NULL;
-    wl_resource_set_user_data(res, NULL);
-    wl_resource_destroy(res);
-  }
-  free(vp);
+  /* The wp_viewport object outlives its wl_surface: the protocol requires
+   * clients to destroy it themselves and says requests other than destroy
+   * raise the no_surface error. Do not destroy the client-owned resource here
+   * (doing so made clients that destroy surface-then-viewport, e.g. foot, hit
+   * "invalid object"). */
+  vp->surface = NULL;
 }
 
 void lws_viewport_size(const struct lws_surface *surface, int buffer_w,

@@ -63,9 +63,12 @@ root check, and no stopping of SurfaceFlinger or Android services.
 | `wl_subcompositor` and subsurface tree | `src/subcompositor.c` |
 | `wp_viewporter` crop/scale | `src/viewporter.c` |
 | presentation, fractional-scale, cursor-shape, single-pixel, content-type, tearing-control, xdg-output, xdg-activation | `src/extra_protocols.c`, `src/extra_protocols.h` |
+| `wl_data_device_manager` clipboard/DnD + primary selection | `src/data_device.c` |
+| pointer constraints, relative pointer, shortcuts/idle inhibit | `src/pointer_ext.c` |
+| `wlr-screencopy` | `src/screencopy.c` |
 | Seat, keyboard/pointer/touch, keymap, focus | `src/seat.c` |
 | Recent-tasks UI, renderer, fonts, cursor | `src/overview.c`, `src/render.c`, `src/text.c` |
-| Wayland test clients, protocol smoke, GPU smoke and integration tests | `tests/test_window.c`, `tests/test_protocols.c`, `tests/protocol-smoke.sh`, `tests/suite.py`, `tests/run-tests.sh`, `scripts/gpu-nested-test.sh`, `scripts/gpu-vkmark-test.sh` |
+| Wayland test clients, protocol/compat smoke, GPU smoke and integration tests | `tests/test_window.c`, `tests/test_protocols.c`, `tests/protocol-smoke.sh`, `tests/compat-smoke.sh`, `tests/suite.py`, `tests/run-tests.sh`, `scripts/gpu-nested-test.sh`, `scripts/gpu-vkmark-test.sh` |
 
 ## Backends and lifecycle
 
@@ -119,6 +122,18 @@ Details and ABI/format notes are in [`BACKENDS.md`](BACKENDS.md).
   `wp_cursor_shape_manager_v1` v1, `wp_single_pixel_buffer_manager_v1` v1,
   `wp_content_type_manager_v1` v1, `wp_tearing_control_manager_v1` v1,
   `zxdg_output_manager_v1` v3, `xdg_activation_v1` v1.
+- `wl_data_device_manager` v3: clipboard + basic DnD (copy/move/ask, no icon,
+  internal surfaces); `zwp_primary_selection_device_manager_v1` v1. Selection
+  offers follow keyboard focus; sources/offers/selection are refcounted so
+  client destruction cannot leave dangling pointers or unbounded leaks.
+- `zwp_pointer_constraints_v1` (lock/confine, focus-driven active events,
+  oneshot defunct), `zwp_relative_pointer_manager_v1` (delta events),
+  `zwp_keyboard_shortcuts_inhibit_manager_v1` (Ctrl+End forwarding while
+  focused inhibitor active), `zwp_idle_inhibit_manager_v1` (accepted).
+- `zwlr_screencopy_manager_v1` v3 (CPU canvas, region, copy_with_damage,
+  XRGB8888 wl_shm only).
+- `wl_data_device_manager`/input/screencopy state is destroyed after clients
+  are gone and before the display/output teardown (`lws_destroy_common`).
 
 Window states and focus follow the behaviour contract; a window that ignores
 `xdg_toplevel.close` is removed from the task list after 500 ms.
@@ -139,8 +154,10 @@ at `--record-fps`.
 ## Control socket
 
 `--control PATH` binds AF_UNIX stream (0600); commands: `status`, `list`,
-`key`, `click`, `move`, `scroll`, `touch down/move/up`, `swipe`, `screenshot`,
-`exit`, `ping`. `status` indexes the MRU task list (`-1` when none).
+`key`, `click`, `move`, `pointerdown`, `pointerup`, `scroll`, `touch
+down/move/up`, `swipe`, `screenshot`, `exit`, `ping`. `pointerdown`/`pointerup`
+hold/release BTN_LEFT for deterministic DnD tests. `status` indexes the MRU task
+list (`-1` when none).
 
 ## Testing
 
@@ -149,8 +166,12 @@ starts Lws, drives the control socket, runs `test-window` clients, and asserts
 status and screenshots. `tests/protocol-smoke.sh` checks the advertised globals
 with `wayland-info`, runs `test-protocols` (single-pixel, content-type, tearing,
 fractional-scale, cursor-shape, xdg-activation, presentation, subcompositor +
-viewporter on shm) and stock weston clients (subsurfaces, scaler, presentation,
-simple-shm) with pixel assertions. `scripts/gpu-nested-test.sh` reproduces GPU
+viewporter on shm, keyboard-shortcuts/idle inhibit end to end) and stock weston
+clients (subsurfaces, scaler, presentation, simple-shm) with pixel assertions.
+`tests/compat-smoke.sh` uses real desktop tools: wl-clipboard clipboard/primary
+round trips, foot, grim/wlr-screencopy, weston-constraints (lock/confine +
+relative motion) and weston-dnd (MOVE, data transfer + drop-area pixels), while
+asserting the Lws log has no client protocol errors. `scripts/gpu-nested-test.sh` reproduces GPU
 dmabuf pass-through using a parent weston GL renderer and
 `weston-simple-dmabuf-egl` (legacy dmabuf `create` path); it needs a DRM
 render node and is run locally on GPU-capable hosts (CI has no GPU).

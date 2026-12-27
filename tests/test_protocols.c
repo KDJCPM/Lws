@@ -22,6 +22,8 @@
 #include <xdg-activation-v1-client-protocol.h>
 #include <presentation-time-client-protocol.h>
 #include <viewporter-client-protocol.h>
+#include <keyboard-shortcuts-inhibit-unstable-v1-client-protocol.h>
+#include <idle-inhibit-unstable-v1-client-protocol.h>
 
 /* cursor-shape-v1 references tablet-v2; Lws does not expose tablet-v2. */
 const struct wl_interface zwp_tablet_tool_v2_interface = {
@@ -41,6 +43,8 @@ struct state {
   struct wp_cursor_shape_manager_v1 *cursor;
   struct xdg_activation_v1 *activation;
   struct wp_presentation *presentation;
+  struct zwp_keyboard_shortcuts_inhibit_manager_v1 *shortcuts;
+  struct zwp_idle_inhibit_manager_v1 *idle_inhibit;
   struct wl_subcompositor *subcompositor;
   struct wl_shm *shm;
   struct wp_viewporter *viewporter;
@@ -53,12 +57,20 @@ struct state {
   struct xdg_surface *xdg_surface;
   struct xdg_toplevel *toplevel;
   struct wl_pointer *pointer;
+  struct wl_keyboard *keyboard;
   struct wp_cursor_shape_device_v1 *cursor_dev;
   struct wp_fractional_scale_v1 *fractional_obj;
   struct xdg_activation_token_v1 *token_obj;
   struct wp_presentation_feedback *feedback_obj;
+  struct zwp_keyboard_shortcuts_inhibitor_v1 *shortcut_inhibitor;
+  struct zwp_idle_inhibitor_v1 *idle_inhibitor;
 
   bool configured;
+  bool shortcut_active;
+  bool shortcut_seen_inactive;
+  bool keyboard_enter;
+  bool keyboard_leave;
+  uint32_t key_end_presses;
   bool frame_done;
   bool fractional_seen;
   bool token_done;
@@ -159,12 +171,99 @@ static const struct wl_pointer_listener pointer_listener = {
     .axis_relative_direction = pointer_axis_direction,
 };
 
+static void keyboard_keymap(void *data, struct wl_keyboard *k, uint32_t fmt,
+                            int fd, uint32_t size) {
+  (void)data;
+  (void)k;
+  (void)fmt;
+  (void)size;
+  if (fd >= 0)
+    close(fd);
+}
+static void keyboard_enter(void *data, struct wl_keyboard *k, uint32_t serial,
+                           struct wl_surface *surface, struct wl_array *keys) {
+  struct state *st = data;
+  (void)k;
+  (void)serial;
+  (void)surface;
+  (void)keys;
+  st->keyboard_enter = true;
+}
+static void keyboard_leave(void *data, struct wl_keyboard *k, uint32_t serial,
+                           struct wl_surface *surface) {
+  struct state *st = data;
+  (void)k;
+  (void)serial;
+  (void)surface;
+  st->keyboard_leave = true;
+}
+static void keyboard_key(void *data, struct wl_keyboard *k, uint32_t serial,
+                         uint32_t time, uint32_t key, uint32_t state) {
+  struct state *st = data;
+  (void)k;
+  (void)serial;
+  (void)time;
+  /* Linux evdev KEY_END is 107; wl_keyboard.key carries evdev codes. */
+  if (key == 107 && state == WL_KEYBOARD_KEY_STATE_PRESSED)
+    st->key_end_presses++;
+}
+static void keyboard_modifiers(void *data, struct wl_keyboard *k,
+                               uint32_t serial, uint32_t depressed,
+                               uint32_t latched, uint32_t locked,
+                               uint32_t group) {
+  (void)data;
+  (void)k;
+  (void)serial;
+  (void)depressed;
+  (void)latched;
+  (void)locked;
+  (void)group;
+}
+static void keyboard_repeat_info(void *data, struct wl_keyboard *k,
+                                 int32_t rate, int32_t delay) {
+  (void)data;
+  (void)k;
+  (void)rate;
+  (void)delay;
+}
+static const struct wl_keyboard_listener keyboard_listener = {
+    .keymap = keyboard_keymap,
+    .enter = keyboard_enter,
+    .leave = keyboard_leave,
+    .key = keyboard_key,
+    .modifiers = keyboard_modifiers,
+    .repeat_info = keyboard_repeat_info,
+};
+
+static void shortcut_active(void *data,
+                            struct zwp_keyboard_shortcuts_inhibitor_v1 *obj) {
+  struct state *st = data;
+  st->shortcut_active = true;
+  (void)obj;
+}
+static void shortcut_inactive(void *data,
+                              struct zwp_keyboard_shortcuts_inhibitor_v1 *obj) {
+  struct state *st = data;
+  st->shortcut_seen_inactive = true;
+  (void)obj;
+}
+static const struct zwp_keyboard_shortcuts_inhibitor_v1_listener
+    shortcut_listener = {
+        .active = shortcut_active,
+        .inactive = shortcut_inactive,
+};
+
 static void seat_caps(void *data, struct wl_seat *seat, uint32_t caps) {
   struct state *st = data;
   if ((caps & WL_SEAT_CAPABILITY_POINTER) && !st->pointer) {
     st->pointer = wl_seat_get_pointer(seat);
     if (st->pointer)
       wl_pointer_add_listener(st->pointer, &pointer_listener, st);
+  }
+  if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !st->keyboard) {
+    st->keyboard = wl_seat_get_keyboard(seat);
+    if (st->keyboard)
+      wl_keyboard_add_listener(st->keyboard, &keyboard_listener, st);
   }
 }
 static void seat_name(void *data, struct wl_seat *seat, const char *name) {
@@ -336,6 +435,15 @@ static void registry_global(void *data, struct wl_registry *registry,
   } else if (strcmp(iface, xdg_activation_v1_interface.name) == 0) {
     st->activation = wl_registry_bind(registry, name,
                                       &xdg_activation_v1_interface, 1);
+  } else if (strcmp(iface,
+                    zwp_keyboard_shortcuts_inhibit_manager_v1_interface.name) ==
+             0) {
+    st->shortcuts = wl_registry_bind(
+        registry, name,
+        &zwp_keyboard_shortcuts_inhibit_manager_v1_interface, 1);
+  } else if (strcmp(iface, zwp_idle_inhibit_manager_v1_interface.name) == 0) {
+    st->idle_inhibit = wl_registry_bind(
+        registry, name, &zwp_idle_inhibit_manager_v1_interface, 1);
   } else if (strcmp(iface, wl_subcompositor_interface.name) == 0) {
     st->subcompositor = wl_registry_bind(registry, name,
                                          &wl_subcompositor_interface, 1);
@@ -381,15 +489,18 @@ int main(void) {
   wl_display_roundtrip(st.display);
   if (!st.compositor || !st.wm_base || !st.single || !st.content ||
       !st.tearing || !st.fractional || !st.cursor || !st.activation ||
-      !st.presentation || !st.subcompositor || !st.shm || !st.viewporter) {
+      !st.presentation || !st.subcompositor || !st.shm || !st.viewporter ||
+      !st.shortcuts || !st.idle_inhibit) {
     fprintf(stderr,
             "test-protocols: missing globals (compositor=%d wm=%d single=%d "
             "content=%d tearing=%d fractional=%d cursor=%d activation=%d "
-            "presentation=%d subcompositor=%d shm=%d viewporter=%d)\n",
+            "presentation=%d subcompositor=%d shm=%d viewporter=%d "
+            "shortcuts=%d idle=%d)\n",
             st.compositor != NULL, st.wm_base != NULL, st.single != NULL,
             st.content != NULL, st.tearing != NULL, st.fractional != NULL,
             st.cursor != NULL, st.activation != NULL, st.presentation != NULL,
-            st.subcompositor != NULL, st.shm != NULL, st.viewporter != NULL);
+            st.subcompositor != NULL, st.shm != NULL, st.viewporter != NULL,
+            st.shortcuts != NULL, st.idle_inhibit != NULL);
     return 1;
   }
   st.surface = wl_compositor_create_surface(st.compositor);
@@ -435,6 +546,14 @@ int main(void) {
   st.feedback_obj = wp_presentation_feedback(st.presentation, st.surface);
   wp_presentation_feedback_add_listener(st.feedback_obj, &feedback_listener,
                                         &st);
+
+  st.shortcut_inhibitor =
+      zwp_keyboard_shortcuts_inhibit_manager_v1_inhibit_shortcuts(
+          st.shortcuts, st.surface, st.seat);
+  zwp_keyboard_shortcuts_inhibitor_v1_add_listener(st.shortcut_inhibitor,
+                                                   &shortcut_listener, &st);
+  st.idle_inhibitor =
+      zwp_idle_inhibit_manager_v1_create_inhibitor(st.idle_inhibit, st.surface);
 
   st.token_obj = xdg_activation_v1_get_activation_token(st.activation);
   xdg_activation_token_v1_add_listener(st.token_obj, &activation_listener, &st);
@@ -535,6 +654,68 @@ int main(void) {
          st.preferred_scale, st.token, st.single_pixel, st.content_set,
          st.tearing_set, st.cursor_set, st.clock_id, st.subsurf_ok);
   wl_display_roundtrip(st.display);
+
+  if (getenv("LWS_TEST_WAIT_KEY")) {
+    /* The smoke script sends Ctrl+End while the inhibitor is active, then
+     * releases the inhibitor and sends Ctrl+End again. The first shortcut
+     * must reach this client; the second must be handled by Lws (overview),
+     * which sends wl_keyboard.leave. */
+    deadline = now_sec() + 2.0;
+    while (now_sec() < deadline && !st.shortcut_active) {
+      wl_display_dispatch_pending(st.display);
+      struct pollfd pfd = {.fd = wl_display_get_fd(st.display),
+                           .events = POLLIN};
+      if (poll(&pfd, 1, 100) > 0)
+        wl_display_dispatch(st.display);
+      wl_display_flush(st.display);
+    }
+    if (!st.shortcut_active) {
+      fprintf(stderr, "test-protocols: shortcut inhibitor never became active\n");
+      return 1;
+    }
+    printf("protocol-test: READY inhibit=1 idle=1\n");
+    fflush(stdout);
+    deadline = now_sec() + 4.0;
+    while (now_sec() < deadline && st.key_end_presses == 0) {
+      wl_display_dispatch_pending(st.display);
+      struct pollfd pfd = {.fd = wl_display_get_fd(st.display),
+                           .events = POLLIN};
+      if (poll(&pfd, 1, 100) > 0)
+        wl_display_dispatch(st.display);
+      wl_display_flush(st.display);
+    }
+    if (st.key_end_presses == 0) {
+      fprintf(stderr, "test-protocols: inhibited Ctrl+End did not reach client\n");
+      return 1;
+    }
+    uint32_t first_presses = st.key_end_presses;
+    zwp_keyboard_shortcuts_inhibitor_v1_destroy(st.shortcut_inhibitor);
+    st.shortcut_inhibitor = NULL;
+    wl_display_roundtrip(st.display);
+    printf("protocol-test: RELEASED key1=%u\n", first_presses);
+    fflush(stdout);
+    deadline = now_sec() + 4.0;
+    while (now_sec() < deadline && !st.keyboard_leave) {
+      wl_display_dispatch_pending(st.display);
+      struct pollfd pfd = {.fd = wl_display_get_fd(st.display),
+                           .events = POLLIN};
+      if (poll(&pfd, 1, 100) > 0)
+        wl_display_dispatch(st.display);
+      wl_display_flush(st.display);
+    }
+    if (!st.keyboard_leave || st.key_end_presses != first_presses) {
+      fprintf(stderr,
+              "test-protocols: baseline Ctrl+End was not intercepted "
+              "(leave=%d presses=%u first=%u)\n",
+              st.keyboard_leave, st.key_end_presses, first_presses);
+      return 1;
+    }
+    printf("protocol-test: INHIBIT_OK key1=%u key2=0 leave=1 idle=1\n",
+           first_presses);
+    fflush(stdout);
+    return 0;
+  }
+
   /* Keep the mapped single-pixel surface alive so screenshots/tests can
    * inspect it before the client exits. */
   struct timespec linger = {.tv_sec = 2, .tv_nsec = 0};

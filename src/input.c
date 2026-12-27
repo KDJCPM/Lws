@@ -693,6 +693,28 @@ static void handle_command(struct control_conn *conn, char *line) {
     reply(conn, "ok");
     return;
   }
+  if (!strcmp(line, "pointerdown") || !strncmp(line, "pointerdown ", 12)) {
+    double x = lws->pointer_x, y = lws->pointer_y;
+    if (line[11] == ' ' && sscanf(line + 12, "%lf %lf", &x, &y) != 2) {
+      reply(conn, "err pointerdown needs X Y");
+      return;
+    }
+    lws_input_pointer_motion_abs(lws, x, y);
+    lws_input_pointer_button(lws, BTN_LEFT, true);
+    reply(conn, "ok");
+    return;
+  }
+  if (!strcmp(line, "pointerup") || !strncmp(line, "pointerup ", 10)) {
+    double x = lws->pointer_x, y = lws->pointer_y;
+    if (line[9] == ' ' && sscanf(line + 10, "%lf %lf", &x, &y) != 2) {
+      reply(conn, "err pointerup needs X Y");
+      return;
+    }
+    lws_input_pointer_motion_abs(lws, x, y);
+    lws_input_pointer_button(lws, BTN_LEFT, false);
+    reply(conn, "ok");
+    return;
+  }
   if (!strncmp(line, "scroll ", 7)) {
     double v;
     if (!parse_double(line + 7, &v)) {

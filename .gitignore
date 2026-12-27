@@ -8,3 +8,6 @@ __pycache__/
 *.o
 *.d
 *.log
+
+# generated test output
+/tests/out-*/

@@ -644,6 +644,8 @@ void lws_render_desktop(struct lws *lws) {
 void lws_render_cursor(struct lws *lws) {
   if (!lws || lws->config.no_cursor || !lws->pointer_visible)
     return;
+  if (lws_pointer_ext_locked(lws))
+    return;
   if (!lws->output.pixels || lws->output.width <= 0 ||
       lws->output.height <= 0)
     return;

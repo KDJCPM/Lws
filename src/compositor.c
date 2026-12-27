@@ -458,6 +458,9 @@ static void lws_destroy_common(struct lws *lws, bool destroy_seat) {
 
   lws_dmabuf_destroy(lws);
   lws_extra_protocols_destroy(lws);
+  lws_data_device_destroy(lws);
+  lws_pointer_ext_destroy(lws);
+  lws_screencopy_destroy(lws);
   lws_output_destroy(lws);
   if (display)
     wl_display_destroy(display);
@@ -588,6 +591,9 @@ struct lws *lws_create(const struct lws_config *config,
   lws_viewporter_init(lws);
   lws_extra_protocols_init(lws);
   lws_dmabuf_init(lws);
+  lws_data_device_init(lws);
+  lws_pointer_ext_init(lws);
+  lws_screencopy_init(lws);
 
   bool input_started = false;
   bool control_started = false;

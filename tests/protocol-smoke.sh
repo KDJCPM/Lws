@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Protocol/GPU-adjacent smoke tests for Lws, run in CI after the 569-check
 # suite. Starts a headless Lws, verifies the exposed globals with wayland-info,
-# exercises the extra protocol test client, and drives stock weston clients
-# (subsurfaces, viewporter/scaler, presentation, shm) while capturing pixels.
+# exercises the extra protocol test client (including keyboard shortcuts and
+# idle inhibit), and drives stock weston clients (subsurfaces, viewporter/
+# scaler, presentation, shm) while capturing pixels.
 #
 # Usage: tests/protocol-smoke.sh [LWS_BIN] [TEST_PROTOCOLS_BIN] [OUT_DIR]
 set -euo pipefail
@@ -58,7 +59,10 @@ for iface in wl_compositor wl_subcompositor wl_shm wl_seat wl_output \
     xdg_wm_base wp_viewporter wp_presentation wp_fractional_scale_manager_v1 \
     wp_cursor_shape_manager_v1 wp_single_pixel_buffer_manager_v1 \
     wp_content_type_manager_v1 wp_tearing_control_manager_v1 \
-    zxdg_output_manager_v1 xdg_activation_v1; do
+    zxdg_output_manager_v1 xdg_activation_v1 wl_data_device_manager \
+    zwp_primary_selection_device_manager_v1 zwp_relative_pointer_manager_v1 \
+    zwp_pointer_constraints_v1 zwp_keyboard_shortcuts_inhibit_manager_v1 \
+    zwp_idle_inhibit_manager_v1 zwlr_screencopy_manager_v1; do
   if ! grep -q "interface: '$iface'" "$OUT/wayland-info.txt"; then
     echo "protocol-smoke: missing global $iface" >&2
     cat "$OUT/wayland-info.txt"
@@ -92,15 +96,46 @@ screenshot() {
   [ "$reply" = "ok" ] || { echo "protocol-smoke: screenshot failed: $reply" >&2; return 1; }
 }
 
-# ---- 2. extra protocols + single-pixel buffer -------------------------------
-"$PROTO" >"$OUT/test-protocols.log" 2>&1 &
+# ---- 2. extra protocols + single-pixel buffer + shortcuts/idle inhibit -----
+LWS_TEST_WAIT_KEY=1 "$PROTO" >"$OUT/test-protocols.log" 2>&1 &
 TPID=$!
-sleep 0.9
+for _ in $(seq 1 80); do
+  grep -q 'protocol-test: READY' "$OUT/test-protocols.log" 2>/dev/null && break
+  kill -0 "$TPID" 2>/dev/null || break
+  sleep 0.1
+done
+if ! grep -q 'protocol-test: READY' "$OUT/test-protocols.log" 2>/dev/null; then
+  cat "$OUT/test-protocols.log" || true
+  echo "protocol-smoke: test-protocols did not become ready" >&2
+  exit 1
+fi
 screenshot "$OUT/single-pixel.png"
-wait "$TPID"
+# The client holds zwp_keyboard_shortcuts_inhibit_manager_v1; this Ctrl+End
+# must reach the client instead of opening Lws recent-tasks.
+[ "$(ctrl 'key ctrl+end')" = "ok" ] || { echo "protocol-smoke: key ctrl+end failed" >&2; exit 1; }
+for _ in $(seq 1 80); do
+  grep -q 'protocol-test: RELEASED' "$OUT/test-protocols.log" 2>/dev/null && break
+  kill -0 "$TPID" 2>/dev/null || break
+  sleep 0.1
+done
+sleep 0.2
+# The client destroys its inhibitor after receiving the first shortcut; the
+# second Ctrl+End must now enter Lws overview and send keyboard leave.
+[ "$(ctrl 'key ctrl+end')" = "ok" ] || { echo "protocol-smoke: second key ctrl+end failed" >&2; exit 1; }
+wait "$TPID" || { cat "$OUT/test-protocols.log"; exit 1; }
 grep -q 'protocol-test: OK' "$OUT/test-protocols.log" || {
   cat "$OUT/test-protocols.log"; exit 1;
 }
+grep -q 'protocol-test: INHIBIT_OK' "$OUT/test-protocols.log" || {
+  cat "$OUT/test-protocols.log"; exit 1;
+}
+status=$(ctrl status)
+case "$status" in
+  *"overview=1"*) ;;
+  *) echo "protocol-smoke: Ctrl+End did not open overview: $status" >&2; exit 1;;
+esac
+[ "$(ctrl 'key esc')" = "ok" ] || { echo "protocol-smoke: key esc failed" >&2; exit 1; }
+sleep 0.2
 cat "$OUT/test-protocols.log"
 python3 - "$OUT/single-pixel.png" <<'PY'
 from PIL import Image
