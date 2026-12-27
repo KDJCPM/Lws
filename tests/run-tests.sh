@@ -14,7 +14,10 @@
 # Environment overrides:
 #   LWS_TEST_CLIENT   path to test-window (default output/host/test-window)
 #   QEMU              qemu-aarch64-static wrapper for qemu mode
-#   LWS_ANDROID_SYSROOT  Android 10 bionic sysroot for qemu mode (passed as qemu -L)
+#   LWS_QEMU_SYSROOT  qemu -L sysroot (LWS_ANDROID_SYSROOT is also accepted)
+#   LWS_TEST_BACKEND  headless (default) or nested
+#   LWS_TEST_PARENT_DISPLAY  parent Wayland socket for nested tests
+#   LWS_TEST_OUT      output dir for screenshots/logs (default tests/out)
 #   PYTHON            python3 interpreter
 #
 # Nothing is compiled here; run `make test-client` (or `make host`) first.
@@ -89,7 +92,7 @@ if [ "$MODE" = qemu ]; then
   fi
 fi
 
-OUT="$ROOT/tests/out"
+OUT=${LWS_TEST_OUT:-$ROOT/tests/out}
 rm -rf -- "$OUT"
 mkdir -p "$OUT" || exit 2
 
@@ -107,6 +110,9 @@ echo "lws:      $LWS_BIN"
 echo "client:   $CLIENT"
 if [ "$MODE" = qemu ]; then
   echo "qemu:     $QEMU_BIN"
+fi
+if [ "${LWS_TEST_BACKEND:-headless}" != headless ]; then
+  echo "backend:  $LWS_TEST_BACKEND (parent: ${LWS_TEST_PARENT_DISPLAY:-$WAYLAND_DISPLAY})"
 fi
 echo "out:      $OUT"
 echo "runtime:  $RUNTIME"

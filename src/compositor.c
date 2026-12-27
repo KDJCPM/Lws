@@ -3,6 +3,7 @@
  * Copyright (C) 2026 KDJCPM and contributors
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "lws.h"
+#include "backend.h"
 
 #include <limits.h>
 #include <signal.h>
@@ -343,6 +344,11 @@ static void lws_destroy_common(struct lws *lws, bool destroy_seat) {
   lws->quitting = true;
   lws->running = false;
   struct wl_display *display = lws->display;
+  if (lws->backend) {
+    if (lws->backend->detach)
+      lws->backend->detach(lws->backend);
+    lws->backend = NULL;
+  }
 
   if (display) {
     if (lws->idle_repaint) {
@@ -482,6 +488,7 @@ struct lws *lws_create(const struct lws_config *config,
   wl_list_init(&lws->pointer_resources);
   wl_list_init(&lws->touch_resources);
   wl_list_init(&lws->control_clients);
+  lws->backend = platform ? platform->backend : NULL;
 
   lws->runtime_dir = lws_strdup(
       (config->runtime_dir && *config->runtime_dir) ? config->runtime_dir
@@ -523,7 +530,7 @@ struct lws *lws_create(const struct lws_config *config,
   if (wl_display_init_shm(lws->display) < 0)
     goto fail;
 
-  if (!lws_output_init(lws, platform ? platform->native_window : NULL))
+  if (!lws_output_init(lws))
     goto fail;
   lws->config.width = lws->output.width;
   lws->config.height = lws->output.height;
@@ -595,6 +602,15 @@ struct lws *lws_create(const struct lws_config *config,
   (void)input_started;
   (void)control_started;
   (void)listen_attached;
+
+  /* Let the display backend register its fd and start forwarding input. This
+   * happens after the seat/input machinery exists and before the first frame. */
+  if (lws->backend && lws->backend->attach) {
+    if (!lws->backend->attach(lws->backend, lws)) {
+      lws_destroy_common(lws, seat_started);
+      return NULL;
+    }
+  }
 
   /* Clock timer: 250 ms polling lets lws_ui_second update once per second and
    * schedule an overview repaint only when the text changes. */

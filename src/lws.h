@@ -1,4 +1,5 @@
-/* Lws: a standalone Wayland compositor for Android 10 ARM64.
+/* Lws: a standalone, standard Wayland compositor (DRM/KMS, nested Wayland,
+ * headless) with the recent-tasks UI.
  * Copyright (C) 2026 KDJCPM and contributors
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #ifndef LWS_H
@@ -21,6 +22,7 @@
 #define LWS_COLS 4
 
 struct lws;
+struct lws_backend;
 struct lws_toplevel;
 struct lws_surface;
 struct lws_icon;
@@ -38,6 +40,7 @@ struct lws_config {
   const char *drm_device;     /* default /dev/dri/card0 */
   const char *drm_connector;  /* optional connector name substring */
   const char *drm_mode;       /* optional WxH or WxH@R */
+  const char *parent_display; /* nested Wayland parent socket name (default $WAYLAND_DISPLAY) */
   int width, height;          /* 0: default (headless 1080x570, Android panel) */
   const char *socket_name;    /* default wayland-0 */
   const char *runtime_dir;    /* default $XDG_RUNTIME_DIR, /data/local/lws, or /tmp/lws-UID */
@@ -56,19 +59,17 @@ struct lws_config {
   bool no_cursor;             /* do not draw the software pointer */
 };
 
-/* The scanout buffer. Pixels are RGBA in memory order (little-endian uint32
- * 0xAABBGGRR), premultiplied, which is also Android's RGBA_8888 order. */
+/* The scanout canvas. Pixels are RGBA in memory order (little-endian uint32
+ * 0xAABBGGRR), premultiplied; backends convert to their native format. */
 struct lws_output {
   int width, height, stride;
   uint32_t *pixels;
-  void *native_window;        /* opaque platform display handle, NULL headless */
-  bool android;
 };
 
 struct lws_platform {
-  void *native_window;        /* opaque Android display handle (struct lws_android_display*) */
-  int listen_fd;              /* bound Wayland listening socket */
-  int control_fd;             /* bound automation socket, or -1 */
+  struct lws_backend *backend; /* DRM/KMS or nested Wayland, NULL = headless */
+  int listen_fd;               /* bound Wayland listening socket */
+  int control_fd;              /* bound automation socket, or -1 */
   int input_fds[LWS_MAX_INPUTS];
   int input_count;
 };
@@ -178,6 +179,7 @@ struct lws {
 
   struct lws_config config;
   struct lws_output output;
+  struct lws_backend *backend;
   bool repaint_pending;
   bool running;
   bool quitting;
@@ -262,7 +264,7 @@ void lws_log(const struct lws *lws, const char *fmt, ...)
     __attribute__((format(printf, 2, 3)));
 
 /* --- output.c --- */
-bool lws_output_init(struct lws *lws, void *native_window);
+bool lws_output_init(struct lws *lws);
 bool lws_output_present(struct lws *lws);
 void lws_output_destroy(struct lws *lws);
 

@@ -1,11 +1,9 @@
-/* Lws entry point: command line, headless startup, and the Android display.
+/* Lws entry point: CLI, output backend selection, sockets, input and run loop.
  * Copyright (C) 2026 KDJCPM and contributors
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "lws.h"
 
-#ifdef __ANDROID__
-#include "android_display.h"
-#endif
+#include "backend.h"
 
 #include <errno.h>
 #include <getopt.h>
@@ -15,18 +13,35 @@
 #include <string.h>
 #include <unistd.h>
 
+static const char *backend_env_default(void) {
+  const char *env = getenv("LWS_BACKEND");
+  return env && *env ? env : NULL;
+}
+
 static void usage(FILE *to) {
   fprintf(
       to,
-      "Lws " LWS_VERSION " - a standalone Wayland compositor for Android 10 ARM64\n"
+      "Lws " LWS_VERSION " - a standard Wayland compositor (DRM/KMS, nested Wayland, headless)\n"
       "\n"
       "Usage: bin/lws [options]\n"
       "\n"
-      "Run it from the extracted package so lib/ sits next to bin/ (the binary\n"
-      "has RUNPATH $ORIGIN/../lib). With no --no-output, lws creates a fullscreen\n"
-      "SurfaceFlinger layer directly from C through libgui.so (root is required;\n"
-      "Android's UI can keep running underneath). --no-output composes into\n"
-      "memory with no display, no root and no Android libraries needed at all.\n"
+      "Run it from the extracted package so lib/ sits next to bin/ (RUNPATH\n"
+      "$ORIGIN/../lib). Backends:\n"
+      "  drm      Standard Linux DRM/KMS output via libdrm + software composition\n"
+      "           (default). Owns one connector/CRTC like labwc/KWin; no root\n"
+      "           check and no SurfaceFlinger/libgui. Needs access to /dev/dri/card*\n"
+      "           and a free display (DRM master), e.g. on Linux or in a Linux\n"
+      "           container/chroot with the display handed over; --drm-device,\n"
+      "           --drm-connector and --drm-mode select the output.\n"
+      "  wayland  Nested Wayland client: embed Lws as an xdg_toplevel inside\n"
+      "           another compositor (labwc/KWin/weston), like WLR_BACKENDS=wayland.\n"
+      "           Parent comes from $WAYLAND_DISPLAY (or --parent-display); Lws's\n"
+      "           own clients connect to the child socket printed on startup.\n"
+      "           No root or DRM needed; parent input is forwarded.\n"
+      "  headless --no-output: compose in memory only; no display or root needed.\n"
+      "\n"
+      "Select with --backend NAME, --nested, --no-output, or LWS_BACKEND=wayland\n"
+      "(env also accepts drm/headless).\n"
       "\n"
       "Window model:\n"
       "  Every xdg_toplevel is fullscreen and undecorated. Opening a window\n"
@@ -35,21 +50,32 @@ static void usage(FILE *to) {
       "  activates, click/tap its top-right x closes it, drag or wheel scrolls.\n"
       "\n"
       "Options:\n"
-      "  --no-output              Headless backend; no display or root needed\n"
-      "  --size WxH               Output size (headless default 1080x570)\n"
+      "  --backend NAME           drm (default), wayland, headless\n"
+      "  --nested                 Alias for --backend=wayland\n"
+      "  --no-output              Alias for --backend=headless\n"
+      "  --parent-display NAME    Parent Wayland socket for --backend=wayland\n"
+      "                           (default $WAYLAND_DISPLAY; env\n"
+      "                           LWS_PARENT_WAYLAND_DISPLAY also works)\n"
+      "  --size WxH               Window/output size. Headless default 1080x570;\n"
+      "                           nested default 1080x570; DRM uses the KMS mode\n"
       "  --width N --height N     Output size split in two options\n"
-      "  --socket NAME            Wayland socket name (default wayland-0)\n"
-      "  --runtime-dir DIR        Directory holding the socket (default\n"
-      "                           $XDG_RUNTIME_DIR; Android output otherwise\n"
-      "                           /data/local/lws; headless otherwise /tmp/lws-UID)\n"
+      "  --drm-device PATH        DRM card node (default /dev/dri/card0)\n"
+      "  --drm-connector NAME     Connector name (exact or substring, e.g. DSI-1)\n"
+      "  --drm-mode MODE          KMS mode WxH or WxH@R (default: preferred)\n"
+      "  --socket NAME            Child Wayland socket name (default wayland-0;\n"
+      "                           nested default lws-0 so it does not collide\n"
+      "                           with the parent's socket)\n"
+      "  --runtime-dir DIR        Directory holding the child socket (default\n"
+      "                           $XDG_RUNTIME_DIR, otherwise /tmp/lws-UID)\n"
       "  --control PATH           Automation socket (status, key, click, touch,\n"
       "                           swipe, screenshot, exit)\n"
       "  --screenshot FILE        Write a PNG on exit and on SIGUSR1\n"
       "  --record DIR             Write PNG frames while running\n"
       "  --record-fps N           Record frame rate (default 30)\n"
-      "  --evdev PATH             Use only this input device (repeatable)\n"
-      "  --grab / --no-grab       Grab touch/keyboard/mouse devices; default on\n"
-      "                           with the Android output, off headless\n"
+      "  --evdev PATH             Input device (repeatable). DRM probes evdev by\n"
+      "                           default; nested/headless only use evdev when\n"
+      "                           explicitly given\n"
+      "  --grab / --no-grab       EVIOCGRAB devices; default on for DRM only\n"
       "  --no-cursor              Do not draw the software pointer\n"
       "  --exit-after SECONDS     Stop after this long (0 = never)\n"
       "  -v, --verbose            More logging\n"
@@ -57,19 +83,18 @@ static void usage(FILE *to) {
       "  -V, --version            Show the version\n"
       "\n"
       "Examples:\n"
-      "  bin/lws --no-output --size 1080x570 --control /tmp/lws.ctl\n"
-      "  bin/lws --no-output --screenshot /tmp/shot.png --exit-after 3\n"
-      "  bin/lws                                  # on a rooted Android 10 phone\n"
-      "  XDG_RUNTIME_DIR=/data/local/lws WAYLAND_DISPLAY=wayland-0 foot\n"
-      "\n"
-      "Clients connect to $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY. On Android the\n"
-      "default socket is /data/local/lws/wayland-0 (mode 0666), which a\n"
-      "container can bind-mount or reach directly.\n");
+      "  LWS_BACKEND=wayland bin/lws                  # nested inside labwc/KWin/weston\n"
+      "  bin/lws --backend=wayland --size 1080x570    # same, explicit\n"
+      "  bin/lws --drm-device /dev/dri/card0          # standard KMS output\n"
+      "  bin/lws --no-output --control /tmp/lws.ctl   # headless automation\n"
+      "  XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=lws-0 foot\n");
 }
 
 struct cli {
   struct lws_config config;
   bool width_set, height_set;
+  bool backend_set;
+  bool nested_set;
 };
 
 static bool parse_int(const char *s, int *out) {
@@ -95,12 +120,32 @@ static bool parse_size(const char *s, int *w, int *h) {
   return true;
 }
 
+static int parse_backend_name(const char *name, enum lws_backend_kind *out) {
+  if (!name || !*name)
+    return -1;
+  if (!strcmp(name, "drm") || !strcmp(name, "kms"))
+    *out = LWS_BACKEND_DRM;
+  else if (!strcmp(name, "wayland") || !strcmp(name, "nested"))
+    *out = LWS_BACKEND_WAYLAND;
+  else if (!strcmp(name, "headless") || !strcmp(name, "none"))
+    *out = LWS_BACKEND_HEADLESS;
+  else
+    return -1;
+  return 0;
+}
+
 static int parse_cli(int argc, char **argv, struct cli *cli) {
   enum {
-    OPT_NO_OUTPUT = 1000,
+    OPT_BACKEND = 1000,
+    OPT_NO_OUTPUT,
+    OPT_NESTED,
+    OPT_PARENT_DISPLAY,
     OPT_WIDTH,
     OPT_HEIGHT,
     OPT_SIZE,
+    OPT_DRM_DEVICE,
+    OPT_DRM_CONNECTOR,
+    OPT_DRM_MODE,
     OPT_SOCKET,
     OPT_RUNTIME_DIR,
     OPT_CONTROL,
@@ -114,10 +159,17 @@ static int parse_cli(int argc, char **argv, struct cli *cli) {
     OPT_EXIT_AFTER,
   };
   static const struct option options[] = {
+      {"backend", required_argument, NULL, OPT_BACKEND},
       {"no-output", no_argument, NULL, OPT_NO_OUTPUT},
+      {"nested", no_argument, NULL, OPT_NESTED},
+      {"parent-display", required_argument, NULL, OPT_PARENT_DISPLAY},
       {"width", required_argument, NULL, OPT_WIDTH},
       {"height", required_argument, NULL, OPT_HEIGHT},
       {"size", required_argument, NULL, OPT_SIZE},
+      {"drm-device", required_argument, NULL, OPT_DRM_DEVICE},
+      {"drm", required_argument, NULL, OPT_DRM_DEVICE},
+      {"drm-connector", required_argument, NULL, OPT_DRM_CONNECTOR},
+      {"drm-mode", required_argument, NULL, OPT_DRM_MODE},
       {"socket", required_argument, NULL, OPT_SOCKET},
       {"runtime-dir", required_argument, NULL, OPT_RUNTIME_DIR},
       {"control", required_argument, NULL, OPT_CONTROL},
@@ -134,14 +186,35 @@ static int parse_cli(int argc, char **argv, struct cli *cli) {
       {"version", no_argument, NULL, 'V'},
       {NULL, 0, NULL, 0},
   };
-  cli->config.socket_name = "wayland-0";
+  cli->config.backend = LWS_BACKEND_DRM;
   cli->config.record_fps = 30;
   int option;
   opterr = 0;
   while ((option = getopt_long(argc, argv, "hvV", options, NULL)) != -1) {
     switch (option) {
+    case OPT_BACKEND:
+      if (parse_backend_name(optarg, &cli->config.backend) != 0) {
+        fprintf(stderr,
+                "lws: --backend must be drm, wayland or headless\n");
+        return -1;
+      }
+      cli->backend_set = true;
+      break;
     case OPT_NO_OUTPUT:
-      cli->config.no_output = true;
+      cli->config.backend = LWS_BACKEND_HEADLESS;
+      cli->backend_set = true;
+      break;
+    case OPT_NESTED:
+      cli->config.backend = LWS_BACKEND_WAYLAND;
+      cli->backend_set = true;
+      cli->nested_set = true;
+      break;
+    case OPT_PARENT_DISPLAY:
+      if (!optarg || !*optarg) {
+        fprintf(stderr, "lws: --parent-display needs a socket name\n");
+        return -1;
+      }
+      cli->config.parent_display = optarg;
       break;
     case OPT_WIDTH:
       if (!parse_int(optarg, &cli->config.width) || cli->config.width < 1 ||
@@ -165,6 +238,27 @@ static int parse_cli(int argc, char **argv, struct cli *cli) {
         return -1;
       }
       cli->width_set = cli->height_set = true;
+      break;
+    case OPT_DRM_DEVICE:
+      if (!optarg || !*optarg) {
+        fprintf(stderr, "lws: --drm-device needs a path\n");
+        return -1;
+      }
+      cli->config.drm_device = optarg;
+      break;
+    case OPT_DRM_CONNECTOR:
+      if (!optarg || !*optarg) {
+        fprintf(stderr, "lws: --drm-connector needs a name\n");
+        return -1;
+      }
+      cli->config.drm_connector = optarg;
+      break;
+    case OPT_DRM_MODE:
+      if (!optarg || !*optarg) {
+        fprintf(stderr, "lws: --drm-mode needs WxH or WxH@R\n");
+        return -1;
+      }
+      cli->config.drm_mode = optarg;
       break;
     case OPT_SOCKET:
       if (!optarg || !*optarg) {
@@ -259,33 +353,64 @@ static int parse_cli(int argc, char **argv, struct cli *cli) {
     fprintf(stderr, "lws: give both --width and --height, or use --size\n");
     return -1;
   }
-  if (!cli->config.socket_name)
-    cli->config.socket_name = "wayland-0";
+  if (!cli->backend_set) {
+    const char *env = backend_env_default();
+    if (env) {
+      if (parse_backend_name(env, &cli->config.backend) != 0) {
+        fprintf(stderr,
+                "lws: LWS_BACKEND must be drm, wayland or headless (got '%s')\n",
+                env);
+        return -1;
+      }
+    } else {
+      cli->config.backend = LWS_BACKEND_DRM;
+    }
+  }
+  if (!cli->config.parent_display) {
+    const char *env = getenv("LWS_PARENT_WAYLAND_DISPLAY");
+    if (env && *env)
+      cli->config.parent_display = env;
+  }
+  if (!cli->config.socket_name) {
+    cli->config.socket_name =
+        cli->config.backend == LWS_BACKEND_WAYLAND ? "lws-0" : "wayland-0";
+  }
+  if (cli->config.backend == LWS_BACKEND_HEADLESS) {
+    if (!cli->width_set) {
+      cli->config.width = 1080;
+      cli->config.height = 570;
+    }
+  } else if (cli->config.backend == LWS_BACKEND_WAYLAND) {
+    if (!cli->width_set) {
+      cli->config.width = 1080;
+      cli->config.height = 570;
+    }
+  } else {
+    /* DRM uses the connector's mode; --size is ignored. */
+    if (!cli->width_set) {
+      cli->config.width = 0;
+      cli->config.height = 0;
+    }
+  }
+  if (cli->config.backend == LWS_BACKEND_DRM) {
+    if (!cli->config.grab_set)
+      cli->config.grab = true;
+  } else if (!cli->config.grab_set) {
+    cli->config.grab = false;
+  }
+  cli->config.no_output = cli->config.backend == LWS_BACKEND_HEADLESS;
   if (cli->config.record_fps < 1)
     cli->config.record_fps = 30;
   return 0;
 }
 
-/* Start one compositor instance on a prepared output (or headless). */
-static int run_compositor(struct lws_config *config, void *native_window,
-                          const char *mode) {
-  if (!config->width && !config->height) {
-    config->width = 1080;
-    config->height = 570;
-  }
+static int run_compositor(struct lws_config *config,
+                          struct lws_backend *backend) {
   if (!config->socket_name || !*config->socket_name)
     config->socket_name = "wayland-0";
 
-  /* The Android default output falls back to /data/local/lws; headless uses
-   * $XDG_RUNTIME_DIR or /tmp/lws-UID through lws_make_runtime_dir(). */
-  const char *runtime_pref = config->runtime_dir;
-  if ((!runtime_pref || !*runtime_pref) && !config->no_output) {
-    runtime_pref = getenv("XDG_RUNTIME_DIR");
-    if (!runtime_pref || !*runtime_pref)
-      runtime_pref = "/data/local/lws";
-  }
   char *runtime = NULL;
-  if (lws_make_runtime_dir(runtime_pref, &runtime) < 0)
+  if (lws_make_runtime_dir(config->runtime_dir, &runtime) < 0)
     return 1;
 
   char *socket_path = NULL;
@@ -318,14 +443,20 @@ static int run_compositor(struct lws_config *config, void *native_window,
     lws_mkdir_p(config->record_dir, 0755);
 
   int input_fds[LWS_MAX_INPUTS];
-  const int input_count = lws_probe_inputs(config, input_fds, LWS_MAX_INPUTS);
+  int input_count = 0;
+  const bool use_evdev =
+      config->evdev_count > 0 || config->backend == LWS_BACKEND_DRM;
+  if (use_evdev)
+    input_count = lws_probe_inputs(config, input_fds, LWS_MAX_INPUTS);
+  if (input_count < 0)
+    input_count = 0;
 
   struct lws_platform platform;
   memset(&platform, 0, sizeof(platform));
-  platform.native_window = native_window;
+  platform.backend = backend;
   platform.listen_fd = listen_fd;
   platform.control_fd = control_fd;
-  platform.input_count = input_count < 0 ? 0 : input_count;
+  platform.input_count = input_count;
   memcpy(platform.input_fds, input_fds,
          sizeof(int) * (size_t)platform.input_count);
 
@@ -337,7 +468,6 @@ static int run_compositor(struct lws_config *config, void *native_window,
 
   struct lws *lws = lws_create(&cfg, &platform);
   if (!lws) {
-    /* lws_create owns every platform fd, even on failure. */
     fprintf(stderr, "lws: could not create the compositor\n");
     lws_unlink_quiet(socket_path);
     lws_unlink_quiet(control_path);
@@ -347,8 +477,8 @@ static int run_compositor(struct lws_config *config, void *native_window,
     return 1;
   }
 
-  printf("Lws " LWS_VERSION " %s %dx%d\n", mode, config->width,
-         config->height);
+  printf("Lws " LWS_VERSION " %s %dx%d\n",
+         backend ? backend->name : "headless", config->width, config->height);
   printf("Wayland socket: %s\n", socket_path);
   if (control_path)
     printf("Control socket: %s\n", control_path);
@@ -378,35 +508,43 @@ int lws_main(int argc, char **argv) {
     return 2;
 
   struct lws_config *config = &cli.config;
+  struct lws_backend backend;
+  memset(&backend, 0, sizeof(backend));
+  bool have_backend = false;
 
-  if (config->no_output) {
-    config->grab = config->grab_set ? config->grab : false;
-    return run_compositor(config, NULL, "headless");
+  switch (config->backend) {
+  case LWS_BACKEND_DRM:
+    if (!lws_drm_backend_open(&backend, config)) {
+      fprintf(stderr,
+              "lws: cannot open the DRM/KMS output. Lws is a standard "
+              "compositor: it does not stop SurfaceFlinger/Android services "
+              "and needs a free DRM device; use --backend=wayland (nested) or "
+              "--no-output if no KMS output is available.\n");
+      return 1;
+    }
+    have_backend = true;
+    break;
+  case LWS_BACKEND_WAYLAND:
+    if (!lws_wayland_backend_open(&backend, config)) {
+      fprintf(stderr,
+              "lws: cannot start the nested Wayland backend. Run inside a "
+              "Wayland session (set WAYLAND_DISPLAY or --parent-display), or "
+              "use --backend=drm / --no-output.\n");
+      return 1;
+    }
+    have_backend = true;
+    break;
+  case LWS_BACKEND_HEADLESS:
+    break;
   }
 
-#ifdef __ANDROID__
-  struct lws_android_display display;
-  memset(&display, 0, sizeof(display));
-  if (!lws_android_display_open(&display, config->width, config->height,
-                                config->verbose)) {
-    fprintf(stderr,
-            "lws: cannot create the Android display layer (see the error above).\n"
-            "Run as root on Android 10 ARM64 from the extracted package, or use\n"
-            "--no-output for headless composition.\n");
-    return 1;
+  if (have_backend) {
+    config->width = backend.width;
+    config->height = backend.height;
   }
-  config->width = display.width;
-  config->height = display.height;
-  config->grab = config->grab_set ? config->grab : true;
 
-  const int code = run_compositor(config, &display, "android");
-  lws_android_display_close(&display);
+  const int code = run_compositor(config, have_backend ? &backend : NULL);
+  if (have_backend && backend.destroy)
+    backend.destroy(&backend);
   return code;
-#else
-  fprintf(stderr,
-          "lws: this build has no Android display backend (it is the host test\n"
-          "build). Build the Android 10 ARM64 package with 'make android', or\n"
-          "pass --no-output for headless composition.\n");
-  return 2;
-#endif
 }

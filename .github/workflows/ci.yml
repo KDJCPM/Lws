@@ -1,10 +1,11 @@
 name: Lws CI
 
-# Every push builds the pure-C Android 10 ARM64 package in a clean Debian 13
-# container with the Android NDK, checks its RUNPATH/dependency chain, then
-# runs the full test suite on the host build and on the real ARM64 package
-# under qemu-aarch64 with an Android 10 bionic sysroot. Tags `v*` publish a
-# release; a manual run with tag_name does too. Nothing is compiled locally.
+# Standard pure-C Wayland compositor: DRM/KMS (libdrm), nested Wayland and
+# headless backends. Builds two dynamic-chain packages (Android 10 ARM64 and
+# Linux ARM64) with RUNPATH $ORIGIN/../lib, verifies their dependency chains,
+# runs the full suite headless and nested (inside weston), and runs the real
+# ARM64 packages under qemu. Tags v* publish a release; workflow_dispatch with
+# tag_name does too. Nothing is compiled locally.
 
 on:
   push:
@@ -15,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Publish a release for this tag (must match LWS_VERSION / v0.2.0)"
+        description: "Publish a release for this tag (must match LWS_VERSION / v0.3.0)"
         required: false
         type: string
 
@@ -30,7 +31,7 @@ env:
   TAG: ${{ inputs.tag_name || (github.ref_type == 'tag' && github.ref_name) || '' }}
 
 jobs:
-  build:
+  build-android:
     name: Build Android 10 ARM64 package
     runs-on: ubuntu-latest
     container: debian:trixie
@@ -52,63 +53,59 @@ jobs:
         path: /opt/android-sdk
         key: lws-android-sdk-36-ndk-27.2.12479018
 
-    - name: Install toolchains
+    - name: Install Android toolchain (NDK, meson, wayland-scanner)
       run: scripts/setup-debian.sh build
 
-    - name: Build package and checksums
-      run: make -j"$(nproc)" android dist
+    - name: Build Android package
+      run: make -j"$(nproc)" android
 
-    - name: Verify package, RUNPATH and dependency chain
-      run: |
-        set -e
-        TAR="dist/lws-v$(sed -n 's/^#define LWS_VERSION "\(.*\)"/\1/p' src/lws.h)-android10-arm64.tar.gz"
-        (cd dist && sha256sum -c SHA256SUMS)
-        tar -tzf "$TAR"
-        rm -rf /tmp/lws-verify && mkdir -p /tmp/lws-verify
-        tar -xzf "$TAR" -C /tmp/lws-verify
-        PKG=/tmp/lws-verify/lws
-        test -x "$PKG/bin/lws"
-        test -f "$PKG/lib/liblws.so"
-        test -f "$PKG/lib/libwayland-server.so"
-        test -f "$PKG/lib/libffi.so"
-        file "$PKG/bin/lws" | tee /tmp/lws-file.txt
-        grep -q 'ELF 64-bit LSB.*ARM aarch64' /tmp/lws-file.txt
-        grep -q 'dynamically linked' /tmp/lws-file.txt
-        echo "=== bin/lws dynamic section ==="
-        readelf -d "$PKG/bin/lws" | tee /tmp/lws-bin-dyn.txt
-        grep -q 'RUNPATH.*\$ORIGIN/../lib' /tmp/lws-bin-dyn.txt
-        for n in liblws.so libwayland-server.so libffi.so; do
-          grep -q "NEEDED.*\[$n\]" /tmp/lws-bin-dyn.txt
-        done
-        echo "=== liblws/libwayland RUNPATH ==="
-        readelf -d "$PKG/lib/liblws.so" | grep -E 'NEEDED|SONAME|RUNPATH'
-        readelf -d "$PKG/lib/libwayland-server.so" | grep -E 'NEEDED|SONAME|RUNPATH'
-        echo "=== libffi (Android builds unversioned shared libraries) ==="
-        readelf -d "$PKG/lib/libffi.so" | grep -E 'NEEDED|SONAME'
-        readelf -d "$PKG/lib/liblws.so" | grep -q 'RUNPATH.*\$ORIGIN'
-        readelf -d "$PKG/lib/libwayland-server.so" | grep -q 'RUNPATH.*\$ORIGIN'
-        # Every non-Android-system dependency must be bundled in lib/.
-        for n in $(readelf -d "$PKG/bin/lws" | sed -n 's/.*NEEDED.*\[\(.*\)\].*/\1/p'); do
-          case "$n" in
-            libc.so|libm.so|libdl.so) ;;
-            *) test -e "$PKG/lib/$n" || { echo "missing bundled dependency: $n"; exit 1; } ;;
-          esac
-        done
-        test -z "$(tar -tzf "$TAR" | grep -Ei '\.(jar|dex|apk)$' || true)"
-        ls -lh "$PKG/bin" "$PKG/lib"
-        ls -lh dist
+    - name: Verify Android package, RUNPATH and dependency chain
+      run: scripts/verify-package.sh dist/lws-v*-android10-arm64.tar.gz android
 
-    - name: Upload artifact
+    - name: Upload Android artifact
       uses: actions/upload-artifact@v4
       with:
         name: lws-android10-arm64
-        path: dist/
+        path: dist/lws-v*-android10-arm64.tar.gz
+        if-no-files-found: error
+        retention-days: 14
+
+  build-linux:
+    name: Build Linux ARM64 package
+    runs-on: ubuntu-latest
+    container: debian:bookworm
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - name: Install git
+      run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+
+    - uses: actions/checkout@v5
+
+    - name: Trust checkout
+      run: git config --global --add safe.directory '*'
+
+    - name: Install cross toolchain (glibc 2.36 baseline), meson, wayland-scanner
+      run: scripts/setup-linux-cross.sh
+
+    - name: Build Linux ARM64 package
+      run: make -j"$(nproc)" linux
+
+    - name: Verify Linux package, RUNPATH and dependency chain
+      run: scripts/verify-package.sh dist/lws-v*-linux-arm64.tar.gz linux
+
+    - name: Upload Linux artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: lws-linux-arm64
+        path: dist/lws-v*-linux-arm64.tar.gz
         if-no-files-found: error
         retention-days: 14
 
   test:
-    name: Test host + ARM64 package (qemu)
-    needs: build
+    name: Test host + nested + ARM64 packages
+    needs: [build-android, build-linux]
     runs-on: ubuntu-latest
     container: debian:trixie
     defaults:
@@ -123,27 +120,57 @@ jobs:
     - name: Trust checkout
       run: git config --global --add safe.directory '*'
 
-    - name: Install test tools
+    - name: Install test tools (host compiler, meson, weston, qemu, cross libc)
       run: scripts/setup-debian.sh tests
 
     - name: Build host package and Wayland test client
       run: make -j"$(nproc)" host
 
-    - name: Run tests on the host build
-      run: tests/run-tests.sh host output/host/lws/bin/lws
+    - name: Headless tests on the host build
+      run: LWS_TEST_OUT="$PWD/tests/out-host" tests/run-tests.sh host output/host/lws/bin/lws
 
-    - name: Download ARM64 package
+    - name: Nested Wayland tests (host build inside weston headless)
+      run: |
+        set -e
+        PARENT_RT=$(mktemp -d /tmp/lws-weston.XXXXXX)
+        chmod 700 "$PARENT_RT"
+        XDG_RUNTIME_DIR="$PARENT_RT" weston --backend=headless \
+          --width=1080 --height=570 --socket=weston-parent --no-config \
+          >"$PARENT_RT/weston.log" 2>&1 &
+        WPID=$!
+        cleanup() { kill "$WPID" 2>/dev/null || true; wait "$WPID" 2>/dev/null || true; }
+        trap cleanup EXIT
+        for i in $(seq 1 100); do
+          [ -S "$PARENT_RT/weston-parent" ] && break
+          sleep 0.1
+        done
+        if [ ! -S "$PARENT_RT/weston-parent" ]; then
+          cat "$PARENT_RT/weston.log"; echo "weston did not start"; exit 1
+        fi
+        LWS_TEST_BACKEND=nested LWS_TEST_PARENT_DISPLAY="$PARENT_RT/weston-parent" \
+          LWS_TEST_OUT="$PWD/tests/out-nested" \
+          tests/run-tests.sh host output/host/lws/bin/lws
+
+    - name: Download Android package
       uses: actions/download-artifact@v4
       with:
         name: lws-android10-arm64
         path: dist
 
-    - name: Unpack ARM64 package
+    - name: Download Linux package
+      uses: actions/download-artifact@v4
+      with:
+        name: lws-linux-arm64
+        path: dist
+
+    - name: Unpack packages
       run: |
         set -e
-        mkdir -p extracted
-        tar -xzf dist/lws-v*-android10-arm64.tar.gz -C extracted
-        ls -lh extracted/lws/bin extracted/lws/lib
+        mkdir -p extracted-android extracted-linux
+        tar -xzf dist/lws-v*-android10-arm64.tar.gz -C extracted-android
+        tar -xzf dist/lws-v*-linux-arm64.tar.gz -C extracted-linux
+        ls -lh extracted-android/lws/bin extracted-android/lws/lib
+        ls -lh extracted-linux/lws/bin extracted-linux/lws/lib
 
     - name: Cache Android 10 bionic sysroot
       uses: actions/cache@v4
@@ -154,21 +181,30 @@ jobs:
     - name: Fetch Android 10 bionic sysroot
       run: scripts/fetch-android10-sysroot.sh build/android10-sysroot
 
-    - name: Run tests against the ARM64 package under qemu
-      run: LWS_ANDROID_SYSROOT="$PWD/build/android10-sysroot" tests/run-tests.sh qemu extracted/lws/bin/lws
+    - name: Android 10 ARM64 package tests (qemu + bionic sysroot)
+      run: |
+        LWS_QEMU_SYSROOT="$PWD/build/android10-sysroot" \
+        LWS_TEST_OUT="$PWD/tests/out-android" \
+          tests/run-tests.sh qemu extracted-android/lws/bin/lws
+
+    - name: Linux ARM64 package tests (qemu + cross glibc sysroot)
+      run: |
+        LWS_QEMU_SYSROOT=/usr/aarch64-linux-gnu \
+        LWS_TEST_OUT="$PWD/tests/out-linux" \
+          tests/run-tests.sh qemu extracted-linux/lws/bin/lws
 
     - name: Upload test screenshots
       if: always()
       uses: actions/upload-artifact@v4
       with:
         name: lws-test-screenshots
-        path: tests/out/
+        path: tests/out-*/
         if-no-files-found: ignore
         retention-days: 14
 
   release:
     name: Publish release
-    needs: [build, test]
+    needs: [build-android, build-linux, test]
     if: inputs.tag_name || github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -183,21 +219,35 @@ jobs:
         name: lws-android10-arm64
         path: dist
 
+    - uses: actions/download-artifact@v4
+      with:
+        name: lws-linux-arm64
+        path: dist
+
     - name: Check tag matches version
       run: |
         set -e
         VERSION=$(sed -n 's/^#define LWS_VERSION "\(.*\)"/\1/p' src/lws.h)
         [ "$TAG" = "v$VERSION" ] || { echo "Tag $TAG does not match v$VERSION"; exit 1; }
 
-    - name: Changelog
+    - name: Checksums and changelog
       run: |
+        set -e
+        (cd dist && sha256sum lws-v*-android10-arm64.tar.gz lws-v*-linux-arm64.tar.gz > SHA256SUMS)
         PREV=$(git describe --tags --match 'v*' --abbrev=0 HEAD^ 2>/dev/null || true)
         {
           echo "## Lws $TAG"
           echo
-          echo "Pure-C Android 10 ARM64 package. Extract and run \`bin/lws\` from the"
-          echo "package (RUNPATH \`\$ORIGIN/../lib\`); non-Android-system dependencies"
-          echo "are bundled in \`lib/\`. SHA-256 in SHA256SUMS."
+          echo "Standard pure-C Wayland compositor: DRM/KMS (libdrm, software"
+          echo "composition), nested Wayland (WLR_BACKENDS=wayland-style) and"
+          echo "headless backends. Two dynamic-chain packages, each with"
+          echo "bin/lws + lib/ and RUNPATH \`\$ORIGIN/../lib\`:"
+          echo
+          echo "* \`lws-v$VERSION-android10-arm64.tar.gz\` - bionic dynamic package"
+          echo "* \`lws-v$VERSION-linux-arm64.tar.gz\` - glibc 2.36+ Linux ARM64 package"
+          echo
+          echo "SurfaceFlinger/libgui and Android root display takeover are gone."
+          echo "SHA-256: see SHA256SUMS."
           echo
           echo "### Changes"
           git log --no-merges --pretty=format:"* %s (%h)" ${PREV:+${PREV}..}HEAD
@@ -211,6 +261,7 @@ jobs:
         name: Lws ${{ env.TAG }}
         files: |
           dist/lws-v*-android10-arm64.tar.gz
+          dist/lws-v*-linux-arm64.tar.gz
           dist/SHA256SUMS
           dist/CHANGELOG.md
         body_path: dist/CHANGELOG.md

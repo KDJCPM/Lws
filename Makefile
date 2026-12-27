@@ -1,20 +1,18 @@
-# Lws build system (pure C, dynamic dependency chain)
+# Lws build system: pure C, standard DRM/KMS + nested Wayland + headless.
 # Copyright (C) 2026 KDJCPM and contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# `make` builds the Android 10 ARM64 package:
-#   output/lws/bin/lws
-#   output/lws/lib/liblws.so
-#   output/lws/lib/libwayland-server.so
-#   output/lws/lib/libffi.so*
-# and dist/lws-v<version>-android10-arm64.tar.gz. The executable has
-# RUNPATH $ORIGIN/../lib; every non-Android-system dependency is bundled there.
+# Targets:
+#   make            Android 10 ARM64 package (NDK, bionic, dynamic chain)
+#   make linux      Linux ARM64 package (aarch64-linux-gnu cross, glibc)
+#   make host       host x86-64 package for tests
+#   make dist       both Android + Linux tar.gz packages + SHA256SUMS
+#   make check      host headless tests
 #
-# `make host` builds the same chain for the host (x86-64) and is used by the
-# CI test job; it is not a release artifact. Android builds use the NDK
-# (API 29, aarch64) and bionic; Android system libraries (libc/libm/libdl and,
-# at runtime via dlopen, libandroid/libgui/libutils/libbinder_ndk) are not
-# bundled.
+# Every package is bin/lws + lib/ with RUNPATH $ORIGIN/../lib. Bundled libs:
+# liblws.so, libdrm, libwayland-server, libwayland-client, libffi. Only the
+# platform's system C runtime (bionic or glibc) is external; there is no
+# Android SurfaceFlinger/libgui/libandroid dependency.
 
 OUT := output
 BUILD := build
@@ -29,27 +27,43 @@ ANDROID_CC := $(NDK_BIN)/aarch64-linux-android29-clang
 ANDROID_AR := $(NDK_BIN)/llvm-ar
 ANDROID_RANLIB := $(NDK_BIN)/llvm-ranlib
 ANDROID_STRIP := $(NDK_BIN)/llvm-strip
+
+LINUX_CC ?= aarch64-linux-gnu-gcc
+LINUX_AR ?= aarch64-linux-gnu-ar
+LINUX_RANLIB ?= aarch64-linux-gnu-ranlib
+LINUX_STRIP ?= aarch64-linux-gnu-strip
+
 HOST_CC ?= cc
 HOST_AR ?= ar
 HOST_RANLIB ?= ranlib
 HOST_STRIP ?= strip
 
 WAYLAND_SCANNER ?= wayland-scanner
+MESON ?= meson
+NINJA ?= ninja
 NPROC := $(shell nproc 2>/dev/null || echo 4)
 GIT_REV := $(or $(shell git rev-parse --short=12 HEAD 2>/dev/null),unknown)
 VERSION := $(shell sed -n 's/^#define LWS_VERSION "\(.*\)"/\1/p' src/lws.h)
 WARN := -Wall -Wextra -Wno-unused-parameter
 
-WAYLAND_SRCS := \
-	third_party/wayland/connection.c \
-	third_party/wayland/event-loop.c \
-	third_party/wayland/wayland-os.c \
-	third_party/wayland/wayland-server.c \
-	third_party/wayland/wayland-shm.c \
-	third_party/wayland/wayland-util.c
+LIBDRM_SRC := third_party/libdrm
+LIBDRM_OPTS := -Dtests=false -Dinstall-test-programs=false -Dudev=false \
+	-Dfreedreno-kgsl=false -Dintel=disabled -Dradeon=disabled \
+	-Damdgpu=disabled -Dnouveau=disabled -Dvmwgfx=disabled \
+	-Domap=disabled -Dexynos=disabled -Dfreedreno=disabled \
+	-Dtegra=disabled -Dvc4=disabled -Detnaviv=disabled \
+	-Dcairo-tests=disabled -Dman-pages=disabled -Dvalgrind=disabled
 
-PROTO_NAMES := wayland-protocol xdg-shell-protocol xdg-toplevel-icon-v1-protocol xdg-decoration-unstable-v1-protocol
-XDG_PROTO_NAMES := xdg-shell-protocol xdg-toplevel-icon-v1-protocol xdg-decoration-unstable-v1-protocol
+# Wayland 1.23.1 core, shared by the client and server libraries.
+WAYLAND_COMMON_SRCS := \
+	third_party/wayland/connection.c \
+	third_party/wayland/wayland-os.c \
+	third_party/wayland/wayland-util.c
+WAYLAND_SERVER_SRCS := \
+	third_party/wayland/event-loop.c \
+	third_party/wayland/wayland-server.c \
+	third_party/wayland/wayland-shm.c
+WAYLAND_CLIENT_SRCS := third_party/wayland/wayland-client.c
 
 CORE_SRCS := \
 	src/compositor.c \
@@ -61,20 +75,37 @@ CORE_SRCS := \
 	src/render.c \
 	src/text.c \
 	src/input.c \
-	src/util.c
+	src/util.c \
+	src/drm.c \
+	src/wayland_backend.c
 BIN_SRCS := src/main.c src/entry.c src/probe.c
 
-ANDROID_PKG := $(OUT)/lws
-ANDROID_TAR := $(DIST)/lws-v$(VERSION)-android10-arm64.tar.gz
+PROTO_SERVER_HEADS := \
+	$(GEN)/wayland-server-protocol.h \
+	$(GEN)/xdg-shell-server-protocol.h \
+	$(GEN)/xdg-toplevel-icon-v1-server-protocol.h \
+	$(GEN)/xdg-decoration-unstable-v1-server-protocol.h
+PROTO_CLIENT_HEADS := \
+	$(GEN)/wayland-client-protocol.h \
+	$(GEN_CLIENT)/xdg-shell-client-protocol.h
+PROTO_ALL_HEADS := $(PROTO_SERVER_HEADS) $(PROTO_CLIENT_HEADS)
+
+ANDROID_PKG := $(OUT)/android10-arm64
+LINUX_PKG := $(OUT)/linux-arm64
 HOST_PKG := $(OUT)/host/lws
+ANDROID_TAR := $(DIST)/lws-v$(VERSION)-android10-arm64.tar.gz
+LINUX_TAR := $(DIST)/lws-v$(VERSION)-linux-arm64.tar.gz
 
 CFLAGS_COMMON := -O2 -g -fPIC $(WARN) -D_GNU_SOURCE -DLWS_GIT_REV='"$(GIT_REV)"'
 LIBS_COMMON := -lm -ldl -pthread
 
-.PHONY: all android host check check-arm64 test-client clean format dist
+.PHONY: all android linux host check check-arm64 check-nested test-client clean format dist
+
 all: android
 
 $(OUT):
+	mkdir -p $@
+$(BUILD):
 	mkdir -p $@
 
 # ---- generated protocol code ------------------------------------------------
@@ -86,8 +117,11 @@ $(GEN_CLIENT):
 
 $(GEN)/wayland-server-protocol.h: third_party/wayland/wayland.xml | $(GEN)
 	$(WAYLAND_SCANNER) server-header $< $@
+$(GEN)/wayland-client-protocol.h: third_party/wayland/wayland.xml | $(GEN)
+	$(WAYLAND_SCANNER) client-header $< $@
 $(GEN)/wayland-protocol.c: third_party/wayland/wayland.xml | $(GEN)
 	$(WAYLAND_SCANNER) public-code $< $@
+
 $(GEN)/xdg-shell-server-protocol.h: protocols/xdg-shell.xml | $(GEN)
 	$(WAYLAND_SCANNER) server-header $< $@
 $(GEN)/xdg-shell-protocol.c: protocols/xdg-shell.xml | $(GEN)
@@ -111,10 +145,8 @@ $(GEN_CLIENT)/xdg-toplevel-icon-v1-client-protocol.c: protocols/xdg-toplevel-ico
 	$(WAYLAND_SCANNER) private-code $< $@
 
 # ---- libffi shared for each platform ---------------------------------------
-# libffi's multilib layout puts generated headers and libffi.so* under a host
-# triplet subdirectory. Copy them to stable places:
-#   $(BUILD)/libffi-<p>/include/{ffi.h,ffitarget.h}
-#   $(BUILD)/<p>/lib/libffi.so*
+# Stable outputs: $(BUILD)/libffi-<p>/{include/ffi.h,lib?} and
+# $(BUILD)/<p>/lib/libffi.so* (Android: unversioned; Linux: .so.8).
 
 define build_libffi
 $(BUILD)/libffi-$(1)/.stamp:
@@ -133,123 +165,216 @@ $(BUILD)/libffi-$(1)/.stamp:
 	cp "$$$$ffi_inc/ffi.h" "$$$$ffi_inc/ffitarget.h" $(BUILD)/libffi-$(1)/include/; \
 	ffi_so=$$$$(find $(BUILD)/libffi-$(1) -path '*/.libs/libffi.so*' -print); \
 	[ -n "$$$$ffi_so" ] || { echo "libffi: no shared library under $(BUILD)/libffi-$(1)"; exit 1; }; \
-	echo "libffi shared files: $$$$ffi_so"; \
 	for f in $$$$ffi_so; do cp -a "$$$$f" $(BUILD)/$(1)/lib/; done; \
-	ls -la $(BUILD)/$(1)/lib; \
 	touch $$@
 endef
 $(eval $(call build_libffi,android64,--host=aarch64-linux-android,$(ANDROID_CC),$(ANDROID_AR),$(ANDROID_RANLIB)))
+$(eval $(call build_libffi,linux64,--host=aarch64-linux-gnu,$(LINUX_CC),$(LINUX_AR),$(LINUX_RANLIB)))
 $(eval $(call build_libffi,host,,$(HOST_CC),$(HOST_AR),$(HOST_RANLIB)))
 
+# ---- libdrm (meson) for each platform --------------------------------------
+# $(BUILD)/<p>/lib/libdrm.so* is the bundled libdrm; Android builds an
+# unversioned libdrm.so, Linux/host build libdrm.so.2*.
+
+$(BUILD)/meson-android64.ini: | $(BUILD)
+	{ echo "[binaries]"; \
+	  echo "c = '$(ANDROID_CC)'"; \
+	  echo "ar = '$(ANDROID_AR)'"; \
+	  echo "strip = '$(ANDROID_STRIP)'"; \
+	  echo "pkgconfig = 'pkg-config'"; \
+	  echo "[host_machine]"; \
+	  echo "system = 'linux'"; \
+	  echo "cpu_family = 'aarch64'"; \
+	  echo "cpu = 'aarch64'"; \
+	  echo "endian = 'little'"; \
+	  echo "[properties]"; \
+	  echo "needs_exe_wrapper = true"; \
+	} > $@
+
+$(BUILD)/meson-linux64.ini: | $(BUILD)
+	{ echo "[binaries]"; \
+	  echo "c = '$(LINUX_CC)'"; \
+	  echo "ar = '$(LINUX_AR)'"; \
+	  echo "strip = '$(LINUX_STRIP)'"; \
+	  echo "pkgconfig = 'pkg-config'"; \
+	  echo "[host_machine]"; \
+	  echo "system = 'linux'"; \
+	  echo "cpu_family = 'aarch64'"; \
+	  echo "cpu = 'aarch64'"; \
+	  echo "endian = 'little'"; \
+	  echo "[properties]"; \
+	  echo "needs_exe_wrapper = true"; \
+	} > $@
+
+define build_libdrm
+$(BUILD)/libdrm-$(1)/.stamp: $(2)
+	rm -rf $(BUILD)/libdrm-$(1)
+	$(MESON) setup $(BUILD)/libdrm-$(1) $(LIBDRM_SRC) $(3) $(LIBDRM_OPTS) \
+		--wrap-mode=nodownload >$(BUILD)/libdrm-$(1).setup.log 2>&1 || \
+		{ tail -60 $(BUILD)/libdrm-$(1).setup.log; false; }
+	$(NINJA) -C $(BUILD)/libdrm-$(1) >$(BUILD)/libdrm-$(1).build.log 2>&1 || \
+		{ tail -60 $(BUILD)/libdrm-$(1).build.log; false; }
+	rm -f $(BUILD)/$(1)/lib/libdrm.so*
+	find $(BUILD)/libdrm-$(1) -maxdepth 1 -name 'libdrm.so*' \
+		-exec cp -a {} $(BUILD)/$(1)/lib/ \;
+	ls -la $(BUILD)/$(1)/lib/libdrm.so*; \
+	touch $$@
+endef
+$(eval $(call build_libdrm,android64,$(BUILD)/meson-android64.ini,--cross-file $(BUILD)/meson-android64.ini))
+$(eval $(call build_libdrm,linux64,$(BUILD)/meson-linux64.ini,--cross-file $(BUILD)/meson-linux64.ini))
+$(eval $(call build_libdrm,host,,))
+
 # ---- object compilation ----------------------------------------------------
+# $(1)=platform, $(2)=compiler, $(3)=liblws extra sources
 
-# $(1)=platform, $(2)=compiler, $(3)=extra cflags, $(4)=include dirs
 define platform_rules
-$(BUILD)/$(1)/our/%.o: %.c $(GEN)/wayland-server-protocol.h $(GEN)/xdg-shell-server-protocol.h \
-		$(GEN)/xdg-toplevel-icon-v1-server-protocol.h $(GEN)/xdg-decoration-unstable-v1-server-protocol.h \
-		| $(BUILD)/libffi-$(1)/.stamp
+$(BUILD)/$(1)/our/%.o: %.c $(PROTO_ALL_HEADS) | $(BUILD)/libffi-$(1)/.stamp $(BUILD)/libdrm-$(1)/.stamp
 	@mkdir -p $$(dir $$@)
-	$(2) $(CFLAGS_COMMON) $(3) $(4) -MMD -MP -c $$< -o $$@
+	$(2) $(CFLAGS_COMMON) $(INCLUDES_$(1)) -MMD -MP -c $$< -o $$@
 
-$(BUILD)/$(1)/wl/%.o: %.c $(GEN)/wayland-server-protocol.h | $(BUILD)/libffi-$(1)/.stamp
+$(BUILD)/$(1)/wl/%.o: %.c $(PROTO_ALL_HEADS) | $(BUILD)/libffi-$(1)/.stamp $(BUILD)/libdrm-$(1)/.stamp
 	@mkdir -p $$(dir $$@)
-	$(2) $(CFLAGS_COMMON) $(3) $(4) -MMD -MP -c $$< -o $$@
+	$(2) $(CFLAGS_COMMON) $(INCLUDES_$(1)) -MMD -MP -c $$< -o $$@
 
-$(BUILD)/$(1)/gen/%.o: $(GEN)/%.c | $(BUILD)/libffi-$(1)/.stamp
+$(BUILD)/$(1)/gen/%.o: $(GEN)/%.c $(PROTO_ALL_HEADS) $(GEN)/wayland-protocol.c | $(BUILD)/libffi-$(1)/.stamp $(BUILD)/libdrm-$(1)/.stamp
 	@mkdir -p $$(dir $$@)
-	$(2) $(CFLAGS_COMMON) $(3) $(4) -MMD -MP -c $$< -o $$@
+	$(2) $(CFLAGS_COMMON) $(INCLUDES_$(1)) -MMD -MP -c $$< -o $$@
+
+$(BUILD)/$(1)/gen/wayland-protocol-client.o: $(GEN)/wayland-protocol.c $(PROTO_ALL_HEADS) | $(BUILD)/libffi-$(1)/.stamp $(BUILD)/libdrm-$(1)/.stamp
+	@mkdir -p $$(dir $$@)
+	$(2) $(CFLAGS_COMMON) $(INCLUDES_$(1)) -MMD -MP -c $$< -o $$@
 endef
 
-INCLUDES := -I$(GEN) -Ithird_party/wayland -Isrc
-ANDROID_INCLUDES := $(INCLUDES) -I$(BUILD)/libffi-android64/include -I$(BUILD)/libffi-android64
-HOST_INCLUDES := $(INCLUDES) -I$(BUILD)/libffi-host/include -I$(BUILD)/libffi-host
-$(eval $(call platform_rules,android64,$(ANDROID_CC),,$(ANDROID_INCLUDES)))
-$(eval $(call platform_rules,host,$(HOST_CC),,$(HOST_INCLUDES)))
+INCLUDES := -I$(GEN) -I$(GEN_CLIENT) -Ithird_party/wayland -Isrc \
+	-Ithird_party/libdrm -Ithird_party/libdrm/include/drm
+INCLUDES_android64 := $(INCLUDES) -I$(BUILD)/libffi-android64/include -I$(BUILD)/libffi-android64
+INCLUDES_linux64 := $(INCLUDES) -I$(BUILD)/libffi-linux64/include -I$(BUILD)/libffi-linux64
+INCLUDES_host := $(INCLUDES) -I$(BUILD)/libffi-host/include -I$(BUILD)/libffi-host
+$(eval $(call platform_rules,android64,$(ANDROID_CC)))
+$(eval $(call platform_rules,linux64,$(LINUX_CC)))
+$(eval $(call platform_rules,host,$(HOST_CC)))
 
-# ---- platform build definitions -------------------------------------------
+# ---- platform build rules --------------------------------------------------
 
-# $(1)=platform, $(2)=cc, $(3)=strip, $(4)=liblws extra sources
 define platform_build
-$(BUILD)/$(1)/lib/libwayland-server.so: $$(addprefix $(BUILD)/$(1)/wl/,$$(patsubst %.c,%.o,$(WAYLAND_SRCS))) $(BUILD)/$(1)/gen/wayland-protocol.o | $(BUILD)/libffi-$(1)/.stamp
+$(BUILD)/$(1)/lib/libwayland-server.so: \
+		$$(addprefix $(BUILD)/$(1)/wl/,$$(patsubst %.c,%.o,$(WAYLAND_COMMON_SRCS) $(WAYLAND_SERVER_SRCS))) \
+		$(BUILD)/$(1)/gen/wayland-protocol.o | $(BUILD)/libffi-$(1)/.stamp
 	@mkdir -p $$(dir $$@)
 	$(2) -shared -Wl,-soname,libwayland-server.so -Wl,-rpath,'$$$$ORIGIN' -Wl,--enable-new-dtags \
-		$$(addprefix $(BUILD)/$(1)/wl/,$$(patsubst %.c,%.o,$(WAYLAND_SRCS))) $(BUILD)/$(1)/gen/wayland-protocol.o \
+		$$(addprefix $(BUILD)/$(1)/wl/,$$(patsubst %.c,%.o,$(WAYLAND_COMMON_SRCS) $(WAYLAND_SERVER_SRCS))) \
+		$(BUILD)/$(1)/gen/wayland-protocol.o \
 		-L$(BUILD)/$(1)/lib -lffi $$(LIBS_COMMON) -Wl,--no-undefined -o $$@
 
-$(BUILD)/$(1)/lib/liblws.so: $$(addprefix $(BUILD)/$(1)/our/,$$(patsubst %.c,%.o,$(CORE_SRCS) $(4))) $$(addprefix $(BUILD)/$(1)/gen/,$$(addsuffix .o,$(XDG_PROTO_NAMES))) $(BUILD)/$(1)/lib/libwayland-server.so
+$(BUILD)/$(1)/lib/libwayland-client.so: \
+		$$(addprefix $(BUILD)/$(1)/wl/,$$(patsubst %.c,%.o,$(WAYLAND_COMMON_SRCS) $(WAYLAND_CLIENT_SRCS))) \
+		$(BUILD)/$(1)/gen/wayland-protocol-client.o | $(BUILD)/libffi-$(1)/.stamp
+	@mkdir -p $$(dir $$@)
+	$(2) -shared -Wl,-soname,libwayland-client.so -Wl,-rpath,'$$$$ORIGIN' -Wl,--enable-new-dtags \
+		$$(addprefix $(BUILD)/$(1)/wl/,$$(patsubst %.c,%.o,$(WAYLAND_COMMON_SRCS) $(WAYLAND_CLIENT_SRCS))) \
+		$(BUILD)/$(1)/gen/wayland-protocol-client.o \
+		-L$(BUILD)/$(1)/lib -lffi $$(LIBS_COMMON) -Wl,--no-undefined -o $$@
+
+$(BUILD)/$(1)/lib/liblws.so: \
+		$$(addprefix $(BUILD)/$(1)/our/,$$(patsubst %.c,%.o,$(CORE_SRCS))) \
+		$(BUILD)/$(1)/gen/xdg-shell-protocol.o \
+		$(BUILD)/$(1)/gen/xdg-toplevel-icon-v1-protocol.o \
+		$(BUILD)/$(1)/gen/xdg-decoration-unstable-v1-protocol.o \
+		$(BUILD)/$(1)/lib/libwayland-server.so $(BUILD)/$(1)/lib/libwayland-client.so \
+		| $(BUILD)/libdrm-$(1)/.stamp
 	@mkdir -p $$(dir $$@)
 	$(2) -shared -Wl,-soname,liblws.so -Wl,-rpath,'$$$$ORIGIN' -Wl,--enable-new-dtags \
-		$$(addprefix $(BUILD)/$(1)/our/,$$(patsubst %.c,%.o,$(CORE_SRCS) $(4))) $$(addprefix $(BUILD)/$(1)/gen/,$$(addsuffix .o,$(XDG_PROTO_NAMES))) \
-		-L$(BUILD)/$(1)/lib -lwayland-server -lffi $$(LIBS_COMMON) -Wl,--no-undefined -o $$@
+		$$(addprefix $(BUILD)/$(1)/our/,$$(patsubst %.c,%.o,$(CORE_SRCS))) \
+		$(BUILD)/$(1)/gen/xdg-shell-protocol.o \
+		$(BUILD)/$(1)/gen/xdg-toplevel-icon-v1-protocol.o \
+		$(BUILD)/$(1)/gen/xdg-decoration-unstable-v1-protocol.o \
+		-L$(BUILD)/$(1)/lib -lwayland-server -lwayland-client -lffi -ldrm \
+		$$(LIBS_COMMON) -Wl,--no-undefined -o $$@
 
-$(BUILD)/$(1)/bin/lws: $$(addprefix $(BUILD)/$(1)/our/,$$(patsubst %.c,%.o,$(BIN_SRCS))) $(BUILD)/$(1)/lib/liblws.so $(BUILD)/$(1)/lib/libwayland-server.so | $(BUILD)/libffi-$(1)/.stamp
+$(BUILD)/$(1)/bin/lws: \
+		$$(addprefix $(BUILD)/$(1)/our/,$$(patsubst %.c,%.o,$(BIN_SRCS))) \
+		$(BUILD)/$(1)/lib/liblws.so $(BUILD)/$(1)/lib/libwayland-server.so \
+		$(BUILD)/$(1)/lib/libwayland-client.so | $(BUILD)/libdrm-$(1)/.stamp
 	@mkdir -p $$(dir $$@)
 	$(2) -Wl,-rpath,'$$$$ORIGIN/../lib' -Wl,--enable-new-dtags \
 		$$(addprefix $(BUILD)/$(1)/our/,$$(patsubst %.c,%.o,$(BIN_SRCS))) -Wl,--no-as-needed \
-		-L$(BUILD)/$(1)/lib -llws -lwayland-server -lffi -Wl,--as-needed \
-		$$(LIBS_COMMON) -o $$@
+		-L$(BUILD)/$(1)/lib -llws -lwayland-server -lwayland-client -lffi -ldrm \
+		-Wl,--as-needed $$(LIBS_COMMON) -o $$@
 endef
 
-EXE_android64 := $(BUILD)/android64/bin/lws
-SO_LIBLWS_android64 := $(BUILD)/android64/lib/liblws.so
-SO_WL_android64 := $(BUILD)/android64/lib/libwayland-server.so
-EXE_host := $(BUILD)/host/bin/lws
-SO_LIBLWS_host := $(BUILD)/host/lib/liblws.so
-SO_WL_host := $(BUILD)/host/lib/libwayland-server.so
+$(eval $(call platform_build,android64,$(ANDROID_CC)))
+$(eval $(call platform_build,linux64,$(LINUX_CC)))
+$(eval $(call platform_build,host,$(HOST_CC)))
 
-$(eval $(call platform_build,android64,$(ANDROID_CC),$(ANDROID_STRIP),src/android_display.c))
-$(eval $(call platform_build,host,$(HOST_CC),$(HOST_STRIP),))
+# ---- packages --------------------------------------------------------------
 
-# ---- Android package: bin/ + lib/ with RUNPATH $ORIGIN/../lib ---------------
+# $(1)=platform, $(2)=package dir, $(3)=strip command
+define package_rules
+$(2)/.stamp: $(BUILD)/$(1)/bin/lws $(BUILD)/$(1)/lib/liblws.so \
+		$(BUILD)/$(1)/lib/libwayland-server.so $(BUILD)/$(1)/lib/libwayland-client.so \
+		| $(BUILD)/libffi-$(1)/.stamp $(BUILD)/libdrm-$(1)/.stamp
+	rm -rf $(2)
+	mkdir -p $(2)/bin $(2)/lib
+	cp $(BUILD)/$(1)/bin/lws $(2)/bin/lws
+	cp $(BUILD)/$(1)/lib/liblws.so $(BUILD)/$(1)/lib/libwayland-server.so \
+		$(BUILD)/$(1)/lib/libwayland-client.so $(2)/lib/
+	cp -a $(BUILD)/$(1)/lib/libffi.so* $(2)/lib/
+	cp -a $(BUILD)/$(1)/lib/libdrm.so* $(2)/lib/
+	$(3) --strip-all $(2)/bin/lws
+	$(3) --strip-unneeded $(2)/lib/liblws.so $(2)/lib/libwayland-server.so \
+		$(2)/lib/libwayland-client.so
+	touch $$@
+endef
 
-$(BUILD)/android64/package.stamp: $(EXE_android64) $(SO_LIBLWS_android64) $(SO_WL_android64) | $(BUILD)/libffi-android64/.stamp
-	rm -rf $(ANDROID_PKG)
-	mkdir -p $(ANDROID_PKG)/bin $(ANDROID_PKG)/lib
-	cp $(EXE_android64) $(ANDROID_PKG)/bin/lws
-	cp $(SO_LIBLWS_android64) $(SO_WL_android64) $(ANDROID_PKG)/lib/
-	cp -a $(BUILD)/android64/lib/libffi.so* $(ANDROID_PKG)/lib/
-	$(ANDROID_STRIP) --strip-all $(ANDROID_PKG)/bin/lws
-	$(ANDROID_STRIP) --strip-unneeded $(ANDROID_PKG)/lib/liblws.so $(ANDROID_PKG)/lib/libwayland-server.so
-	touch $@
+$(eval $(call package_rules,android64,$(OUT)/android10-arm64,$(ANDROID_STRIP)))
+$(eval $(call package_rules,linux64,$(OUT)/linux-arm64,$(LINUX_STRIP)))
+$(eval $(call package_rules,host,$(OUT)/host/lws,$(HOST_STRIP)))
 
-$(ANDROID_TAR): $(BUILD)/android64/package.stamp
+$(ANDROID_TAR): $(OUT)/android10-arm64/.stamp
 	mkdir -p $(DIST)
-	tar -C $(OUT) -czf $@ lws
+	rm -rf $(BUILD)/tar-android && mkdir -p $(BUILD)/tar-android
+	cp -a $(OUT)/android10-arm64 $(BUILD)/tar-android/lws
+	rm -f $(BUILD)/tar-android/lws/.stamp
+	tar -C $(BUILD)/tar-android -czf $@ lws
+
+$(LINUX_TAR): $(OUT)/linux-arm64/.stamp
+	mkdir -p $(DIST)
+	rm -rf $(BUILD)/tar-linux && mkdir -p $(BUILD)/tar-linux
+	cp -a $(OUT)/linux-arm64 $(BUILD)/tar-linux/lws
+	rm -f $(BUILD)/tar-linux/lws/.stamp
+	tar -C $(BUILD)/tar-linux -czf $@ lws
 
 android: $(ANDROID_TAR)
 	@echo "Android package: $(ANDROID_TAR)"
-	@ls -lh $(ANDROID_TAR)
+linux: $(LINUX_TAR)
+	@echo "Linux package: $(LINUX_TAR)"
+dist: $(ANDROID_TAR) $(LINUX_TAR)
+	(cd $(DIST) && sha256sum lws-v$(VERSION)-android10-arm64.tar.gz \
+		lws-v$(VERSION)-linux-arm64.tar.gz > SHA256SUMS)
 
-# ---- host package (CI tests only) ------------------------------------------
-
-$(BUILD)/host/package.stamp: $(EXE_host) $(SO_LIBLWS_host) $(SO_WL_host) | $(BUILD)/libffi-host/.stamp
-	rm -rf $(HOST_PKG)
-	mkdir -p $(HOST_PKG)/bin $(HOST_PKG)/lib
-	cp $(EXE_host) $(HOST_PKG)/bin/lws
-	cp $(SO_LIBLWS_host) $(SO_WL_host) $(HOST_PKG)/lib/
-	cp -a $(BUILD)/host/lib/libffi.so* $(HOST_PKG)/lib/
-	touch $@
+# ---- test client / checks --------------------------------------------------
 
 $(OUT)/host/test-window: tests/test_window.c \
-		$(GEN_CLIENT)/xdg-shell-client-protocol.h $(GEN_CLIENT)/xdg-toplevel-icon-v1-client-protocol.h \
-		$(GEN_CLIENT)/xdg-shell-client-protocol.c $(GEN_CLIENT)/xdg-toplevel-icon-v1-client-protocol.c | $(OUT)
+		$(GEN_CLIENT)/xdg-shell-client-protocol.h \
+		$(GEN_CLIENT)/xdg-toplevel-icon-v1-client-protocol.h \
+		$(GEN_CLIENT)/xdg-shell-client-protocol.c \
+		$(GEN_CLIENT)/xdg-toplevel-icon-v1-client-protocol.c | $(OUT)
 	@mkdir -p $(dir $@)
-	$(HOST_CC) -O2 -g -Wall -Wextra -Wno-unused-parameter -I$(GEN_CLIENT) $(INCLUDES) \
+	$(HOST_CC) -O2 -g -Wall -Wextra -Wno-unused-parameter \
+		-I$(GEN_CLIENT) -Ithird_party/wayland $(INCLUDES) \
 		tests/test_window.c $(GEN_CLIENT)/xdg-shell-client-protocol.c \
 		$(GEN_CLIENT)/xdg-toplevel-icon-v1-client-protocol.c \
 		-lwayland-client $(LIBS_COMMON) -o $@
 
-host: $(BUILD)/host/package.stamp $(OUT)/host/test-window
+host: $(OUT)/host/lws/.stamp $(OUT)/host/test-window
 test-client: $(OUT)/host/test-window
 
 check: host
-	tests/run-tests.sh host $(HOST_PKG)/bin/lws
+	tests/run-tests.sh host $(OUT)/host/lws/bin/lws
 
 check-arm64: test-client
-	tests/run-tests.sh qemu $(ANDROID_PKG)/bin/lws
-
-dist: android
-	(cd $(DIST) && sha256sum lws-v$(VERSION)-android10-arm64.tar.gz > SHA256SUMS)
+	LWS_ANDROID_SYSROOT=$${LWS_ANDROID_SYSROOT:-build/android10-sysroot} \
+		tests/run-tests.sh qemu $(OUT)/android10-arm64/bin/lws
 
 format:
 	clang-format -i src/*.c src/*.h tests/*.c 2>/dev/null || true

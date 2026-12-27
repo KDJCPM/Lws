@@ -286,8 +286,15 @@ class LwsInstance:
     def start(self) -> "LwsInstance":
         if self.exit_screenshot.exists():
             self.exit_screenshot.unlink()
-        command = self.ctx.lws_prefix() + [
-            "--no-output",
+        backend = os.environ.get("LWS_TEST_BACKEND", "headless").strip() or "headless"
+        if backend == "nested":
+            parent = os.environ.get("LWS_TEST_PARENT_DISPLAY", "")
+            backend_args = ["--backend=wayland"]
+            if parent:
+                backend_args += ["--parent-display", parent]
+        else:
+            backend_args = ["--no-output"]
+        command = self.ctx.lws_prefix() + backend_args + [
             "--size",
             self.size,
             "--socket",
@@ -454,7 +461,8 @@ class TestContext:
     def lws_prefix(self) -> list[str]:
         if self.mode == "qemu":
             prefix = [self.qemu]
-            sysroot = os.environ.get("LWS_ANDROID_SYSROOT")
+            sysroot = (os.environ.get("LWS_QEMU_SYSROOT") or
+                       os.environ.get("LWS_ANDROID_SYSROOT"))
             if sysroot:
                 prefix += ["-L", sysroot]
             prefix.append(str(self.lws_bin))

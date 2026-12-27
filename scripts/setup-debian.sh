@@ -1,9 +1,9 @@
 #!/bin/sh
-# Everything a clean Debian 13 needs to build/test Lws in CI.
+# Everything a clean Debian container needs to build/test Lws in CI.
 # Usage: scripts/setup-debian.sh [build|tests]
-#   build (default): Android NDK r27c via sdkmanager + Java + wayland-scanner
-#   tests: host toolchain, Wayland headers/scanner, Pillow, qemu and Android
-#          system-image extraction tools (no Android SDK/NDK)
+#   build (default): Android NDK r27c + wayland-scanner + meson/ninja/libdrm build
+#   tests: host toolchain, Wayland headers/scanner, meson/ninja (host libdrm),
+#          Pillow, qemu, weston (nested Wayland tests), Android sysroot tools
 set -e
 mode=${1:-build}
 sdk=${ANDROID_HOME:-/opt/android-sdk}
@@ -16,17 +16,18 @@ ndk_version=27.2.12479018
 
 apt-get update
 pkgs="ca-certificates git make gcc libc6-dev file binutils curl unzip \
-      libwayland-bin libwayland-dev"
+      libwayland-bin libwayland-dev meson ninja-build pkg-config python3"
 
 if [ "$mode" = tests ]; then
   apt-get install -y --no-install-recommends $pkgs \
-    python3 python3-pil qemu-user-static e2fsprogs android-sdk-libsparse-utils
+    python3-pil qemu-user-static weston e2fsprogs \
+    libc6-arm64-cross
   exit 0
 fi
 
-# Only the NDK is needed now: Lws is pure C and links Android system libraries
-# (bionic, libandroid at runtime) instead of a Java/dex helper.
-apt-get install -y --no-install-recommends $pkgs openjdk-21-jdk-headless sdkmanager
+# The NDK is used for the Android 10 ARM64 package. JDK is only needed to run
+# sdkmanager; Lws itself is pure C.
+apt-get install -y --no-install-recommends $pkgs sdkmanager openjdk-21-jdk-headless
 
 export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
 mkdir -p "$sdk"
