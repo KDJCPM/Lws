@@ -39,6 +39,11 @@ root check, and no stopping of SurfaceFlinger or Android services.
   - **Nested Wayland**: `xdg_toplevel` inside a parent compositor (labwc/KWin/
     weston), `wl_shm` ARGB8888 double buffering, parent input forwarded into
     the seat; fixed `--size` min/max. Equivalent of `WLR_BACKENDS=wayland`.
+    When the parent exposes `zwp_linux_dmabuf_v1` v3+ and `wl_subcompositor`,
+    Lws also exposes `zwp_linux_dmabuf_v1` to its clients and forwards their
+    dmabufs to a parent GPU subsurface (zero-copy hardware rendering); the
+    parent frame callback paces client frame callbacks and parent buffer
+    release is forwarded to the client. UI/overview remain CPU-composited.
   - **Headless**: `--no-output`, CPU canvas only.
 - `--no-output` / nested never require root, DRM, or `/dev/input` (unless
   `--evdev`); DRM uses only the permissions of the opened card/input nodes.
@@ -53,19 +58,25 @@ root check, and no stopping of SurfaceFlinger or Android services.
 | CLI, backend selection, sockets, evdev/control, docs, build/CI | `src/lws.h`, `src/backend.h`, `src/main.c`, `src/util.c`, `src/input.c`, `src/probe.c`, `Makefile`, `.github/`, `scripts/`, `README.md`, `docs/` |
 | Wayland core, surfaces, MRU windows, xdg-shell, icon, decoration | `src/compositor.c`, `src/surface.c`, `src/xdg.c`, `src/output.c` |
 | DRM/KMS output + page flip | `src/drm.c` |
-| Nested Wayland output + input forwarding | `src/wayland_backend.c` |
+| Nested Wayland output + input forwarding + GPU dmabuf pass-through | `src/wayland_backend.c` |
+| `zwp_linux_dmabuf_v1` server objects + dmabuf ownership/release | `src/dmabuf.c`, `src/dmabuf.h` |
+| `wl_subcompositor` and subsurface tree | `src/subcompositor.c` |
+| `wp_viewporter` crop/scale | `src/viewporter.c` |
+| presentation, fractional-scale, cursor-shape, single-pixel, content-type, tearing-control, xdg-output, xdg-activation | `src/extra_protocols.c`, `src/extra_protocols.h` |
 | Seat, keyboard/pointer/touch, keymap, focus | `src/seat.c` |
 | Recent-tasks UI, renderer, fonts, cursor | `src/overview.c`, `src/render.c`, `src/text.c` |
-| Wayland test client and integration tests | `tests/test_window.c`, `tests/suite.py`, `tests/run-tests.sh` |
+| Wayland test clients, protocol smoke, GPU smoke and integration tests | `tests/test_window.c`, `tests/test_protocols.c`, `tests/protocol-smoke.sh`, `tests/suite.py`, `tests/run-tests.sh`, `scripts/gpu-nested-test.sh` |
 
 ## Backends and lifecycle
 
 `struct lws_backend` (`src/backend.h`) is opened by `main.c` before
 `lws_create()`: `open()` fills `width/height`, `fd`, and callbacks
-`attach/detach/present/destroy`. `compositor.c` stores it, calls
-`attach(backend, lws)` after the seat/input/listen sockets exist and before the
-first frame, and calls `detach()` in `lws_destroy_common()` before destroying
-the event loop. `main.c` calls `destroy()` after `lws_destroy()`.
+`attach/detach/present/destroy`, plus optional GPU fields
+`dmabuf_supported/dmabuf_formats/dmabuf_format_count/show_dmabuf/hide_dmabuf`.
+`compositor.c` stores it, calls `attach(backend, lws)` after the
+seat/input/listen sockets exist and before the first frame, and calls `detach()`
+in `lws_destroy_common()` before destroying the event loop. `main.c` calls
+`destroy()` after `lws_destroy()`.
 
 - DRM: `fd` is the card node; `attach` adds it to the compositor's
   `wl_event_loop`, the callback runs `drmHandleEvent` and queued flips;
@@ -74,15 +85,28 @@ the event loop. `main.c` calls `destroy()` after `lws_destroy()`.
 - Nested: `fd` is the parent Wayland connection; the callback dispatches parent
   events in the same `wl_event_loop`; `present` commits a free shm buffer or
   stages the frame until `wl_buffer.release`; input listeners call
-  `lws_input_*()`.
+  `lws_input_*()`. When a visible toplevel has a dmabuf, `lws_repaint_now()`
+  calls `show_dmabuf()` instead of `present()`; `hide_dmabuf()` restores the CPU
+  canvas for overview/shm windows. Parent release callbacks go through
+  `lws_dmabuf_parent_released()`; parent frame callbacks call
+  `lws_gpu_frame_done()` to release client frame callbacks and presentation
+  feedback.
 - Headless: `backend == NULL`; `output.c` treats the canvas as the output.
 
 Details and ABI/format notes are in [`BACKENDS.md`](BACKENDS.md).
 
 ## Wayland globals
 
-- `wl_compositor` v4: surfaces, regions (no-op), frame callbacks, shm only; no
-  dmabuf/subsurfaces.
+- `wl_compositor` v4: surfaces, regions (no-op), frame callbacks, shm +
+  (nested GPU) dmabuf, plus `wl_subcompositor` trees.
+- `wl_subcompositor` v1: subsurface tree (position, place above/below,
+  sync/desync, destroy); shm children are composited recursively by the CPU
+  renderer; dmabuf children are not passed through.
+- `zwp_linux_dmabuf_v1` v3: only when the nested parent supports dmabuf v3+ and
+  subcompositor; format/modifier list is proxied from the parent; top-level
+  dmabufs are passed through zero-copy.
+- `wp_viewporter` v1: source crop + destination scale, applied by the CPU tree
+  renderer; parent viewporter scales dmabuf top-levels to the output.
 - `wl_output` v4: geometry, mode (output size), scale 1, done, name/description.
 - `wl_seat` v7: keyboard (XKB keymap `us.xkb`), pointer, touch; modifiers and
   enter state.
@@ -91,6 +115,10 @@ Details and ABI/format notes are in [`BACKENDS.md`](BACKENDS.md).
 - `zxdg_decoration_manager_v1`: server-side decorations (clients should not
   draw CSD).
 - `xdg_toplevel_icon_v1`: shm icon buffers, manager v1.
+- `wp_presentation` v1, `wp_fractional_scale_manager_v1` v1,
+  `wp_cursor_shape_manager_v1` v1, `wp_single_pixel_buffer_manager_v1` v1,
+  `wp_content_type_manager_v1` v1, `wp_tearing_control_manager_v1` v1,
+  `zxdg_output_manager_v1` v3, `xdg_activation_v1` v1.
 
 Window states and focus follow the behaviour contract; a window that ignores
 `xdg_toplevel.close` is removed from the task list after 500 ms.
@@ -100,10 +128,13 @@ Window states and focus follow the behaviour contract; a window that ignores
 `src/render.c` paints a CPU RGBA canvas (`0xAABBGGRR` memory order,
 premultiplied) with stb_truetype (Noto Sans SC + DejaVu embedded) and
 RoundRect geometry; `render.c` also writes PNG via stb_image_write. The backend
-converts to its native format (XRGB8888 for DRM; ARGB8888 for wl_shm). Frame
-callbacks for the visible toplevel are delivered when a frame is rendered.
-`--screenshot` captures the canvas on exit/SIGUSR1; `--record` writes frames at
-`--record-fps`.
+converts to its native format (XRGB8888 for DRM; ARGB8888 for wl_shm). The
+desktop renderer walks the active surface's `wl_subcompositor` tree and applies
+`wp_viewporter` crop/scale per surface. Frame callbacks for the visible toplevel
+are delivered when a CPU frame is rendered, or when the parent presents a GPU
+dmabuf frame (`lws_gpu_frame_done()`). `--screenshot` captures the CPU canvas on
+exit/SIGUSR1 (not parent-displayed dmabuf content); `--record` writes CPU frames
+at `--record-fps`.
 
 ## Control socket
 
@@ -115,7 +146,14 @@ callbacks for the visible toplevel are delivered when a frame is rendered.
 
 `tests/run-tests.sh` runs `tests/suite.py` in `host` or `qemu` mode; the suite
 starts Lws, drives the control socket, runs `test-window` clients, and asserts
-status and screenshots. CI runs the same 569-check suite four ways:
+status and screenshots. `tests/protocol-smoke.sh` checks the advertised globals
+with `wayland-info`, runs `test-protocols` (single-pixel, content-type, tearing,
+fractional-scale, cursor-shape, xdg-activation, presentation, subcompositor +
+viewporter on shm) and stock weston clients (subsurfaces, scaler, presentation,
+simple-shm) with pixel assertions. `scripts/gpu-nested-test.sh` reproduces GPU
+dmabuf pass-through using a parent weston GL renderer and
+`weston-simple-dmabuf-egl`; CI runs it only where a render node exists. CI runs
+the 569-check suite four ways:
 
 1. host, headless;
 2. host, nested (`LWS_TEST_BACKEND=nested`) inside `weston --backend=headless`;
@@ -124,8 +162,8 @@ status and screenshots. CI runs the same 569-check suite four ways:
 
 The CI `drm-smoke` job boots a small Linux VM with QEMU `virtio-gpu-pci` and
 runs the host build against `/dev/dri/card0` to exercise real KMS atomic
-modeset + page flip. Releases are built only by CI; nothing is compiled
-locally.
+modeset + page flip. Release packages are built by CI; the host build can be
+compiled locally for development and tests (`make host`).
 
 ## Packaging
 
@@ -136,10 +174,16 @@ locally.
 
 ## Limitations
 
-Software composition only (no GPU/GBM/EGL); single output/window; no rotation,
-window move/resize, dmabuf, subsurface, clipboard, IME, layer-shell or Xwayland;
-`xdg_popup` stub; fixed-size nested window; built-in US keymap and evdev input
-(no libinput); DRM support depends on the kernel/KMS driver (msm dumb/atomic/
-pageflip is not tested on physical Android hardware); no state restoration of
-another compositor's CRTC.
+CPU composition for DRM/headless and for all shm/UI content (no EGL/GBM
+compositor); nested dmabuf pass-through only (top-level only, parent must
+provide dmabuf v3+ and subcompositor; no direct scanout on DRM, explicit sync,
+dmabuf feedback or dmabuf subsurfaces); CPU screenshots/recording exclude
+parent-displayed GPU content; single output/window; no rotation, window
+move/resize; `xdg_popup` stub; fixed-size nested window; built-in US keymap and
+evdev input (no libinput); DRM support depends on the kernel/KMS driver (msm
+dumb/atomic/pageflip is not tested on physical Android hardware); no state
+restoration of another compositor's CRTC. Protocols not implemented: clipboard/
+DnD, IME/text-input, layer-shell, Xwayland, pointer constraints/relative
+pointer, tablet-v2, output-management, screencopy, idle-inhibit, gamma,
+foreign-toplevel.
 MD

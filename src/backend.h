@@ -5,9 +5,17 @@
 #define LWS_BACKEND_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 struct lws;
+struct lws_surface;
+struct lws_dmabuf_buffer;
+
+struct lws_dmabuf_format {
+  uint32_t format;
+  uint64_t modifier;
+};
 
 /* A display backend owns one output (one panel/connector/window). The
  * compositor renders into its CPU canvas and calls present(); the backend
@@ -36,6 +44,22 @@ struct lws_backend {
   /* Release backend resources (DRM buffers/master, Wayland connection, shm
    * buffers). Called by main after lws_destroy(); may be NULL. */
   void (*destroy)(struct lws_backend *backend);
+
+  /* Optional GPU/dmabuf pass-through (currently the nested Wayland backend
+   * with a parent that supports zwp_linux_dmabuf_v1 + wl_subcompositor).
+   * dmabuf_formats is the exact set the parent can import; the compositor
+   * advertises that set to its clients. show_dmabuf displays `buffer` (already
+   * imported as a parent wl_buffer) above the CPU canvas; hide_dmabuf detaches
+   * it. The backend must call lws_dmabuf_parent_released() when the parent
+   * releases the imported buffer. show_dmabuf returning false means the frame
+   * could not be handed to the parent. */
+  bool dmabuf_supported;
+  const struct lws_dmabuf_format *dmabuf_formats;
+  size_t dmabuf_format_count;
+  bool (*show_dmabuf)(struct lws_backend *backend,
+                      struct lws_surface *surface,
+                      struct lws_dmabuf_buffer *buffer);
+  void (*hide_dmabuf)(struct lws_backend *backend);
 };
 
 /* Backend open functions fill a caller-owned struct lws_backend. They never

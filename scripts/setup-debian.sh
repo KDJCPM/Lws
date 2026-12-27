@@ -20,7 +20,7 @@ pkgs="ca-certificates git make gcc libc6-dev file binutils curl unzip \
 
 if [ "$mode" = tests ]; then
   apt-get install -y --no-install-recommends $pkgs \
-    python3-pil qemu-user-static weston e2fsprogs \
+    python3-pil qemu-user-static weston wayland-utils e2fsprogs \
     libc6-arm64-cross
   exit 0
 fi

@@ -151,6 +151,12 @@ jobs:
           LWS_TEST_OUT="$PWD/tests/out-nested" \
           tests/run-tests.sh host output/host/lws/bin/lws
 
+    - name: Protocol smoke tests (subcompositor, viewporter, presentation, single-pixel, extra globals)
+      run: |
+        LWS_TEST_OUT="$PWD/tests/out-protocols" \
+          tests/protocol-smoke.sh output/host/lws/bin/lws output/host/test-protocols \
+          "$PWD/tests/out-protocols"
+
     - name: Download Android package
       uses: actions/download-artifact@v4
       with:

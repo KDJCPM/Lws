@@ -364,6 +364,100 @@ void lws_draw_image(struct lws_canvas *c, const uint32_t *src, int sw, int sh,
   }
 }
 
+/* Draw a source rectangle (sx,sy,swc,shc) of src into output rect x,y,w,h,
+ * with bilinear resampling and source-over blending. */
+static void draw_image_region(struct lws_canvas *c, const uint32_t *src,
+                              int sw, int sh, double sx, double sy,
+                              double swc, double shc, double x, double y,
+                              double w, double h) {
+  if (!c || !c->pixels || !src || sw <= 0 || sh <= 0 || !(w > 0.0) ||
+      !(h > 0.0) || !(swc > 0.0) || !(shc > 0.0))
+    return;
+  if (sx == 0.0 && sy == 0.0 && swc == (double)sw && shc == (double)sh) {
+    lws_draw_image(c, src, sw, sh, x, y, w, h);
+    return;
+  }
+  const double x1 = x + w;
+  const double y1 = y + h;
+  int ix0 = (int)floor(x);
+  int iy0 = (int)floor(y);
+  int ix1 = (int)ceil(x1);
+  int iy1 = (int)ceil(y1);
+  if (ix0 < c->clip_x1)
+    ix0 = c->clip_x1;
+  if (iy0 < c->clip_y1)
+    iy0 = c->clip_y1;
+  if (ix1 > c->clip_x2)
+    ix1 = c->clip_x2;
+  if (iy1 > c->clip_y2)
+    iy1 = c->clip_y2;
+  if (ix0 >= ix1 || iy0 >= iy1)
+    return;
+  const double ux = swc / w;
+  const double uy = shc / h;
+  for (int py = iy0; py < iy1; py++) {
+    const double oy = fmin(y1, (double)py + 1.0) - fmax(y, (double)py);
+    if (oy <= 0.0)
+      continue;
+    const double fy = sy + ((double)py + 0.5 - y) * uy - 0.5;
+    uint32_t *dst_row = c->pixels + (size_t)py * (size_t)c->stride;
+    for (int px = ix0; px < ix1; px++) {
+      const double ox = fmin(x1, (double)px + 1.0) - fmax(x, (double)px);
+      if (ox <= 0.0)
+        continue;
+      unsigned cover = (unsigned)(ox * oy * 255.0 + 0.5);
+      if (cover > 255)
+        cover = 255;
+      if (!cover)
+        continue;
+      const double fx = sx + ((double)px + 0.5 - x) * ux - 0.5;
+      double out[4];
+      sample_bilinear(src, sw, sh, fx, fy, out);
+      uint32_t sp = pack_premul(out);
+      if (cover == 255 && (sp >> 24) == 0xffu)
+        dst_row[px] = sp;
+      else
+        dst_row[px] = blend_cover(dst_row[px], sp, cover);
+    }
+  }
+}
+
+/* Composition entry points. Renders a surface's committed image, honouring its
+ * wp_viewport source crop, then its subsurface tree in stacking order. `x,y,w,h`
+ * is the destination rectangle for this surface's content; children are placed
+ * relative to the parent surface origin. */
+void lws_render_surface_tree(struct lws *lws, struct lws_surface *surface,
+                             struct lws_canvas *canvas, double x, double y,
+                             double width, double height, int depth) {
+  (void)lws;
+  if (!surface || !canvas || depth > 16 || !(width > 0.0) || !(height > 0.0))
+    return;
+  if (surface->image && surface->image_w > 0 && surface->image_h > 0) {
+    double sx = 0.0, sy = 0.0, sw = surface->image_w, sh = surface->image_h;
+    lws_viewport_source(surface, surface->image_w, surface->image_h, &sx, &sy,
+                        &sw, &sh);
+    draw_image_region(canvas, surface->image, surface->image_w,
+                      surface->image_h, sx, sy, sw, sh, x, y, width, height);
+  }
+  struct lws_subsurface *sub;
+  wl_list_for_each(sub, &surface->children, link) {
+    struct lws_surface *child = sub->surface;
+    if (!child)
+      continue;
+    if (child->image && child->image_w > 0 && child->image_h > 0) {
+      int cw = child->image_w, ch = child->image_h;
+      lws_viewport_size(child, child->image_w, child->image_h, &cw, &ch);
+      lws_render_surface_tree(lws, child, canvas, x + (double)sub->x,
+                              y + (double)sub->y, (double)cw, (double)ch,
+                              depth + 1);
+    } else {
+      /* A child with no CPU image may still have shm grandchildren. */
+      lws_render_surface_tree(lws, child, canvas, x + (double)sub->x,
+                              y + (double)sub->y, 1.0, 1.0, depth + 1);
+    }
+  }
+}
+
 void lws_draw_icon_circle(struct lws_canvas *c, const uint32_t *src, int sw,
                           int sh, double cx, double cy, double r) {
   if (!c || !c->pixels || !src || sw <= 0 || sh <= 0 || !(r > 0.0))
@@ -541,11 +635,9 @@ void lws_render_desktop(struct lws *lws) {
   lws_fill_rect(&c, 0.0, 0.0, (double)c.width, (double)c.height,
                 lws_rgb(0x000000));
   const struct lws_toplevel *t = lws->active;
-  if (t && t->surface && t->surface->image && t->surface->image_w > 0 &&
-      t->surface->image_h > 0) {
-    lws_draw_image(&c, t->surface->image, t->surface->image_w,
-                   t->surface->image_h, 0.0, 0.0, (double)c.width,
-                   (double)c.height);
+  if (t && t->surface) {
+    lws_render_surface_tree(lws, t->surface, &c, 0.0, 0.0, (double)c.width,
+                            (double)c.height, 0);
   }
 }
 

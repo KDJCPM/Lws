@@ -77,17 +77,44 @@ CORE_SRCS := \
 	src/input.c \
 	src/util.c \
 	src/drm.c \
-	src/wayland_backend.c
+	src/wayland_backend.c \
+	src/dmabuf.c \
+	src/extra_protocols.c \
+	src/subcompositor.c \
+	src/viewporter.c
 BIN_SRCS := src/main.c src/entry.c src/probe.c
 
 PROTO_SERVER_HEADS := \
 	$(GEN)/wayland-server-protocol.h \
 	$(GEN)/xdg-shell-server-protocol.h \
 	$(GEN)/xdg-toplevel-icon-v1-server-protocol.h \
-	$(GEN)/xdg-decoration-unstable-v1-server-protocol.h
+	$(GEN)/xdg-decoration-unstable-v1-server-protocol.h \
+	$(GEN)/linux-dmabuf-v1-server-protocol.h \
+	$(GEN)/viewporter-server-protocol.h \
+	$(GEN)/presentation-time-server-protocol.h \
+	$(GEN)/fractional-scale-v1-server-protocol.h \
+	$(GEN)/cursor-shape-v1-server-protocol.h \
+	$(GEN)/single-pixel-buffer-v1-server-protocol.h \
+	$(GEN)/content-type-v1-server-protocol.h \
+	$(GEN)/tearing-control-v1-server-protocol.h \
+	$(GEN)/xdg-output-unstable-v1-server-protocol.h \
+	$(GEN)/xdg-activation-v1-server-protocol.h
 PROTO_CLIENT_HEADS := \
 	$(GEN)/wayland-client-protocol.h \
-	$(GEN_CLIENT)/xdg-shell-client-protocol.h
+	$(GEN_CLIENT)/xdg-shell-client-protocol.h \
+	$(GEN_CLIENT)/linux-dmabuf-v1-client-protocol.h \
+	$(GEN_CLIENT)/viewporter-client-protocol.h \
+	$(GEN_CLIENT)/single-pixel-buffer-v1-client-protocol.h \
+	$(GEN_CLIENT)/content-type-v1-client-protocol.h \
+	$(GEN_CLIENT)/tearing-control-v1-client-protocol.h \
+	$(GEN_CLIENT)/fractional-scale-v1-client-protocol.h \
+	$(GEN_CLIENT)/cursor-shape-v1-client-protocol.h \
+	$(GEN_CLIENT)/xdg-activation-v1-client-protocol.h \
+	$(GEN_CLIENT)/presentation-time-client-protocol.h
+PROTO_SERVER_NAMES := xdg-shell xdg-toplevel-icon-v1 xdg-decoration-unstable-v1 \
+	linux-dmabuf-v1 viewporter presentation-time fractional-scale-v1 \
+	cursor-shape-v1 single-pixel-buffer-v1 content-type-v1 \
+	tearing-control-v1 xdg-output-unstable-v1 xdg-activation-v1
 PROTO_ALL_HEADS := $(PROTO_SERVER_HEADS) $(PROTO_CLIENT_HEADS)
 
 ANDROID_PKG := $(OUT)/android10-arm64
@@ -135,6 +162,48 @@ $(GEN)/xdg-decoration-unstable-v1-server-protocol.h: protocols/xdg-decoration-un
 $(GEN)/xdg-decoration-unstable-v1-protocol.c: protocols/xdg-decoration-unstable-v1.xml | $(GEN)
 	$(WAYLAND_SCANNER) private-code $< $@
 
+# Additional standard protocols: server headers + private protocol objects.
+$(GEN)/linux-dmabuf-v1-server-protocol.h: protocols/linux-dmabuf-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) server-header $< $@
+$(GEN)/linux-dmabuf-v1-protocol.c: protocols/linux-dmabuf-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN)/viewporter-server-protocol.h: protocols/viewporter.xml | $(GEN)
+	$(WAYLAND_SCANNER) server-header $< $@
+$(GEN)/viewporter-protocol.c: protocols/viewporter.xml | $(GEN)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN)/presentation-time-server-protocol.h: protocols/presentation-time.xml | $(GEN)
+	$(WAYLAND_SCANNER) server-header $< $@
+$(GEN)/presentation-time-protocol.c: protocols/presentation-time.xml | $(GEN)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN)/fractional-scale-v1-server-protocol.h: protocols/fractional-scale-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) server-header $< $@
+$(GEN)/fractional-scale-v1-protocol.c: protocols/fractional-scale-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN)/cursor-shape-v1-server-protocol.h: protocols/cursor-shape-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) server-header $< $@
+$(GEN)/cursor-shape-v1-protocol.c: protocols/cursor-shape-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN)/single-pixel-buffer-v1-server-protocol.h: protocols/single-pixel-buffer-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) server-header $< $@
+$(GEN)/single-pixel-buffer-v1-protocol.c: protocols/single-pixel-buffer-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN)/content-type-v1-server-protocol.h: protocols/content-type-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) server-header $< $@
+$(GEN)/content-type-v1-protocol.c: protocols/content-type-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN)/tearing-control-v1-server-protocol.h: protocols/tearing-control-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) server-header $< $@
+$(GEN)/tearing-control-v1-protocol.c: protocols/tearing-control-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN)/xdg-output-unstable-v1-server-protocol.h: protocols/xdg-output-unstable-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) server-header $< $@
+$(GEN)/xdg-output-unstable-v1-protocol.c: protocols/xdg-output-unstable-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN)/xdg-activation-v1-server-protocol.h: protocols/xdg-activation-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) server-header $< $@
+$(GEN)/xdg-activation-v1-protocol.c: protocols/xdg-activation-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) private-code $< $@
+
 $(GEN_CLIENT)/xdg-shell-client-protocol.h: protocols/xdg-shell.xml | $(GEN_CLIENT)
 	$(WAYLAND_SCANNER) client-header $< $@
 $(GEN_CLIENT)/xdg-shell-client-protocol.c: protocols/xdg-shell.xml | $(GEN_CLIENT)
@@ -142,6 +211,40 @@ $(GEN_CLIENT)/xdg-shell-client-protocol.c: protocols/xdg-shell.xml | $(GEN_CLIEN
 $(GEN_CLIENT)/xdg-toplevel-icon-v1-client-protocol.h: protocols/xdg-toplevel-icon-v1.xml | $(GEN_CLIENT)
 	$(WAYLAND_SCANNER) client-header $< $@
 $(GEN_CLIENT)/xdg-toplevel-icon-v1-client-protocol.c: protocols/xdg-toplevel-icon-v1.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN_CLIENT)/linux-dmabuf-v1-client-protocol.h: protocols/linux-dmabuf-v1.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) client-header $< $@
+$(GEN_CLIENT)/viewporter-client-protocol.h: protocols/viewporter.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) client-header $< $@
+$(GEN_CLIENT)/viewporter-client-protocol.c: protocols/viewporter.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN_CLIENT)/single-pixel-buffer-v1-client-protocol.h: protocols/single-pixel-buffer-v1.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) client-header $< $@
+$(GEN_CLIENT)/single-pixel-buffer-v1-client-protocol.c: protocols/single-pixel-buffer-v1.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN_CLIENT)/content-type-v1-client-protocol.h: protocols/content-type-v1.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) client-header $< $@
+$(GEN_CLIENT)/content-type-v1-client-protocol.c: protocols/content-type-v1.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN_CLIENT)/tearing-control-v1-client-protocol.h: protocols/tearing-control-v1.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) client-header $< $@
+$(GEN_CLIENT)/tearing-control-v1-client-protocol.c: protocols/tearing-control-v1.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN_CLIENT)/fractional-scale-v1-client-protocol.h: protocols/fractional-scale-v1.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) client-header $< $@
+$(GEN_CLIENT)/fractional-scale-v1-client-protocol.c: protocols/fractional-scale-v1.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN_CLIENT)/cursor-shape-v1-client-protocol.h: protocols/cursor-shape-v1.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) client-header $< $@
+$(GEN_CLIENT)/cursor-shape-v1-client-protocol.c: protocols/cursor-shape-v1.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN_CLIENT)/xdg-activation-v1-client-protocol.h: protocols/xdg-activation-v1.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) client-header $< $@
+$(GEN_CLIENT)/xdg-activation-v1-client-protocol.c: protocols/xdg-activation-v1.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN_CLIENT)/presentation-time-client-protocol.h: protocols/presentation-time.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) client-header $< $@
+$(GEN_CLIENT)/presentation-time-client-protocol.c: protocols/presentation-time.xml | $(GEN_CLIENT)
 	$(WAYLAND_SCANNER) private-code $< $@
 
 # ---- libffi shared for each platform ---------------------------------------
@@ -282,6 +385,16 @@ $(BUILD)/$(1)/lib/liblws.so: \
 		$(BUILD)/$(1)/gen/xdg-shell-protocol.o \
 		$(BUILD)/$(1)/gen/xdg-toplevel-icon-v1-protocol.o \
 		$(BUILD)/$(1)/gen/xdg-decoration-unstable-v1-protocol.o \
+		$(BUILD)/$(1)/gen/linux-dmabuf-v1-protocol.o \
+		$(BUILD)/$(1)/gen/viewporter-protocol.o \
+		$(BUILD)/$(1)/gen/presentation-time-protocol.o \
+		$(BUILD)/$(1)/gen/fractional-scale-v1-protocol.o \
+		$(BUILD)/$(1)/gen/cursor-shape-v1-protocol.o \
+		$(BUILD)/$(1)/gen/single-pixel-buffer-v1-protocol.o \
+		$(BUILD)/$(1)/gen/content-type-v1-protocol.o \
+		$(BUILD)/$(1)/gen/tearing-control-v1-protocol.o \
+		$(BUILD)/$(1)/gen/xdg-output-unstable-v1-protocol.o \
+		$(BUILD)/$(1)/gen/xdg-activation-v1-protocol.o \
 		$(BUILD)/$(1)/lib/libwayland-server.so $(BUILD)/$(1)/lib/libwayland-client.so \
 		| $(BUILD)/libdrm-$(1)/.stamp
 	@mkdir -p $$(dir $$@)
@@ -290,6 +403,16 @@ $(BUILD)/$(1)/lib/liblws.so: \
 		$(BUILD)/$(1)/gen/xdg-shell-protocol.o \
 		$(BUILD)/$(1)/gen/xdg-toplevel-icon-v1-protocol.o \
 		$(BUILD)/$(1)/gen/xdg-decoration-unstable-v1-protocol.o \
+		$(BUILD)/$(1)/gen/linux-dmabuf-v1-protocol.o \
+		$(BUILD)/$(1)/gen/viewporter-protocol.o \
+		$(BUILD)/$(1)/gen/presentation-time-protocol.o \
+		$(BUILD)/$(1)/gen/fractional-scale-v1-protocol.o \
+		$(BUILD)/$(1)/gen/cursor-shape-v1-protocol.o \
+		$(BUILD)/$(1)/gen/single-pixel-buffer-v1-protocol.o \
+		$(BUILD)/$(1)/gen/content-type-v1-protocol.o \
+		$(BUILD)/$(1)/gen/tearing-control-v1-protocol.o \
+		$(BUILD)/$(1)/gen/xdg-output-unstable-v1-protocol.o \
+		$(BUILD)/$(1)/gen/xdg-activation-v1-protocol.o \
 		-L$(BUILD)/$(1)/lib -lwayland-server -lwayland-client -lffi -ldrm \
 		$$(LIBS_COMMON) -Wl,--no-undefined -o $$@
 
@@ -360,16 +483,54 @@ $(OUT)/host/test-window: tests/test_window.c \
 		$(GEN_CLIENT)/xdg-shell-client-protocol.h \
 		$(GEN_CLIENT)/xdg-toplevel-icon-v1-client-protocol.h \
 		$(GEN_CLIENT)/xdg-shell-client-protocol.c \
-		$(GEN_CLIENT)/xdg-toplevel-icon-v1-client-protocol.c | $(OUT)
+		$(GEN_CLIENT)/xdg-toplevel-icon-v1-client-protocol.c \
+		| $(OUT) $(BUILD)/host/lib/libwayland-client.so
 	@mkdir -p $(dir $@)
 	$(HOST_CC) -O2 -g -Wall -Wextra -Wno-unused-parameter \
 		-I$(GEN_CLIENT) -Ithird_party/wayland $(INCLUDES) \
 		tests/test_window.c $(GEN_CLIENT)/xdg-shell-client-protocol.c \
 		$(GEN_CLIENT)/xdg-toplevel-icon-v1-client-protocol.c \
+		-L$(BUILD)/host/lib -Wl,-rpath,$(abspath $(BUILD)/host/lib) \
 		-lwayland-client $(LIBS_COMMON) -o $@
 
-host: $(OUT)/host/lws/.stamp $(OUT)/host/test-window
-test-client: $(OUT)/host/test-window
+$(OUT)/host/test-protocols: tests/test_protocols.c \
+		$(GEN_CLIENT)/xdg-shell-client-protocol.h \
+		$(GEN_CLIENT)/single-pixel-buffer-v1-client-protocol.h \
+		$(GEN_CLIENT)/content-type-v1-client-protocol.h \
+		$(GEN_CLIENT)/tearing-control-v1-client-protocol.h \
+		$(GEN_CLIENT)/fractional-scale-v1-client-protocol.h \
+		$(GEN_CLIENT)/cursor-shape-v1-client-protocol.h \
+		$(GEN_CLIENT)/xdg-activation-v1-client-protocol.h \
+		$(GEN_CLIENT)/presentation-time-client-protocol.h \
+		$(GEN_CLIENT)/viewporter-client-protocol.h \
+		$(GEN_CLIENT)/viewporter-client-protocol.c \
+		$(GEN_CLIENT)/xdg-shell-client-protocol.c \
+		$(GEN_CLIENT)/single-pixel-buffer-v1-client-protocol.c \
+		$(GEN_CLIENT)/content-type-v1-client-protocol.c \
+		$(GEN_CLIENT)/tearing-control-v1-client-protocol.c \
+		$(GEN_CLIENT)/fractional-scale-v1-client-protocol.c \
+		$(GEN_CLIENT)/cursor-shape-v1-client-protocol.c \
+		$(GEN_CLIENT)/xdg-activation-v1-client-protocol.c \
+		$(GEN_CLIENT)/presentation-time-client-protocol.c \
+		| $(OUT) $(BUILD)/host/lib/libwayland-client.so
+	@mkdir -p $(dir $@)
+	$(HOST_CC) -O2 -g -D_GNU_SOURCE -Wall -Wextra -Wno-unused-parameter \
+		-I$(GEN) -I$(GEN_CLIENT) -Ithird_party/wayland \
+		tests/test_protocols.c \
+		$(GEN_CLIENT)/xdg-shell-client-protocol.c \
+		$(GEN_CLIENT)/single-pixel-buffer-v1-client-protocol.c \
+		$(GEN_CLIENT)/content-type-v1-client-protocol.c \
+		$(GEN_CLIENT)/tearing-control-v1-client-protocol.c \
+		$(GEN_CLIENT)/fractional-scale-v1-client-protocol.c \
+		$(GEN_CLIENT)/cursor-shape-v1-client-protocol.c \
+		$(GEN_CLIENT)/xdg-activation-v1-client-protocol.c \
+		$(GEN_CLIENT)/presentation-time-client-protocol.c \
+		$(GEN_CLIENT)/viewporter-client-protocol.c \
+		-L$(BUILD)/host/lib -Wl,-rpath,$(abspath $(BUILD)/host/lib) \
+		-lwayland-client $(LIBS_COMMON) -o $@
+
+host: $(OUT)/host/lws/.stamp $(OUT)/host/test-window $(OUT)/host/test-protocols
+test-client: $(OUT)/host/test-window $(OUT)/host/test-protocols
 
 check: host
 	tests/run-tests.sh host $(OUT)/host/lws/bin/lws

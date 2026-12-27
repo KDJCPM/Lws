@@ -8,6 +8,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "backend.h"
 
+#include "dmabuf.h"
 #include "lws.h"
 
 #include <errno.h>
@@ -25,6 +26,8 @@
 #include <unistd.h>
 #include <wayland-client-core.h>
 #include <wayland-client.h>
+#include <linux-dmabuf-v1-client-protocol.h>
+#include <viewporter-client-protocol.h>
 #include <xdg-shell-client-protocol.h>
 
 #define NESTED_BUFFERS 2
@@ -37,6 +40,13 @@ struct nested_buffer {
   size_t size;
   int width, height, stride;
   bool busy;
+};
+
+struct gpu_import {
+  struct nested_state *state;
+  struct lws_dmabuf_buffer *dmabuf;
+  struct wl_buffer *buffer;
+  struct wl_list link;
 };
 
 struct nested_state {
@@ -54,6 +64,19 @@ struct nested_state {
   struct xdg_surface *xdg_surface;
   struct xdg_toplevel *toplevel;
   struct wl_event_source *source;
+
+  /* Optional GPU pass-through: parent dmabuf + subcompositor surface. */
+  struct wl_subcompositor *subcompositor;
+  struct zwp_linux_dmabuf_v1 *parent_dmabuf;
+  struct wp_viewporter *parent_viewporter;
+  struct wl_surface *gpu_surface;
+  struct wl_subsurface *gpu_subsurface;
+  struct wp_viewport *gpu_viewport;
+  struct lws_dmabuf_buffer *gpu_shown;
+  struct wl_callback *gpu_frame_cb;
+  struct wl_list gpu_imports;
+  struct lws_dmabuf_format *formats;
+  size_t nformats, formats_cap;
 
   struct nested_buffer buffers[NESTED_BUFFERS];
   uint32_t *stage; /* latest canvas copy awaiting a free buffer */
@@ -617,6 +640,196 @@ static const struct xdg_surface_listener xdg_surface_listener = {
     .configure = xdg_surface_configure,
 };
 
+/* ---- GPU dmabuf pass-through --------------------------------------------- */
+
+static void gpu_import_release(void *data, struct wl_buffer *buffer) {
+  struct gpu_import *imp = data;
+  if (!imp)
+    return;
+  wl_list_remove(&imp->link);
+  imp->link.next = NULL;
+  imp->link.prev = NULL;
+  if (imp->dmabuf)
+    lws_dmabuf_parent_released(imp->dmabuf);
+  if (buffer)
+    wl_buffer_destroy(buffer);
+  free(imp);
+}
+
+static const struct wl_buffer_listener gpu_release_listener = {
+    .release = gpu_import_release,
+};
+
+static void parent_dmabuf_handle_format(void *data,
+                                        struct zwp_linux_dmabuf_v1 *dmabuf,
+                                        uint32_t format) {
+  (void)data;
+  (void)dmabuf;
+  (void)format;
+  /* Format pairs arrive through the modifier event (v3+); Mesa ignores the
+   * legacy format event when modifiers are used. */
+}
+
+static void parent_dmabuf_handle_modifier(void *data,
+                                          struct zwp_linux_dmabuf_v1 *dmabuf,
+                                          uint32_t format, uint32_t hi,
+                                          uint32_t lo) {
+  (void)dmabuf;
+  struct nested_state *st = data;
+  uint64_t modifier = ((uint64_t)hi << 32) | (uint64_t)lo;
+  for (size_t i = 0; i < st->nformats; i++) {
+    if (st->formats[i].format == format &&
+        st->formats[i].modifier == modifier)
+      return;
+  }
+  if (st->nformats >= 1024)
+    return;
+  if (st->nformats == st->formats_cap) {
+    size_t cap = st->formats_cap ? st->formats_cap * 2 : 32;
+    struct lws_dmabuf_format *nf =
+        realloc(st->formats, cap * sizeof(*nf));
+    if (!nf)
+      return;
+    st->formats = nf;
+    st->formats_cap = cap;
+  }
+  st->formats[st->nformats].format = format;
+  st->formats[st->nformats].modifier = modifier;
+  st->nformats++;
+}
+
+static const struct zwp_linux_dmabuf_v1_listener parent_dmabuf_listener = {
+    .format = parent_dmabuf_handle_format,
+    .modifier = parent_dmabuf_handle_modifier,
+};
+
+static void gpu_frame_done(void *data, struct wl_callback *cb, uint32_t time) {
+  (void)time;
+  struct nested_state *st = data;
+  if (st->gpu_frame_cb == cb)
+    st->gpu_frame_cb = NULL;
+  wl_callback_destroy(cb);
+  if (!st || st->closed || !st->lws)
+    return;
+  struct lws_surface *surface =
+      st->gpu_shown ? st->gpu_shown->current_for : NULL;
+  if (surface)
+    lws_gpu_frame_done(st->lws, surface);
+}
+
+static const struct wl_callback_listener gpu_frame_listener = {
+    .done = gpu_frame_done,
+};
+
+static void gpu_request_frame(struct nested_state *st) {
+  if (!st || !st->gpu_surface || st->gpu_frame_cb)
+    return;
+  st->gpu_frame_cb = wl_surface_frame(st->gpu_surface);
+  if (st->gpu_frame_cb)
+    wl_callback_add_listener(st->gpu_frame_cb, &gpu_frame_listener, st);
+}
+
+static bool gpu_ensure_surface(struct nested_state *st) {
+  if (st->gpu_surface)
+    return true;
+  if (!st->compositor || !st->subcompositor || !st->surface)
+    return false;
+  st->gpu_surface = wl_compositor_create_surface(st->compositor);
+  if (!st->gpu_surface)
+    return false;
+  st->gpu_subsurface = wl_subcompositor_get_subsurface(
+      st->subcompositor, st->gpu_surface, st->surface);
+  if (!st->gpu_subsurface)
+    return false;
+  wl_subsurface_set_position(st->gpu_subsurface, 0, 0);
+  wl_subsurface_set_desync(st->gpu_subsurface);
+  if (st->parent_viewporter)
+    st->gpu_viewport =
+        wp_viewporter_get_viewport(st->parent_viewporter, st->gpu_surface);
+  return true;
+}
+
+static bool nested_show_dmabuf(struct lws_backend *backend,
+                               struct lws_surface *surface,
+                               struct lws_dmabuf_buffer *buffer) {
+  (void)surface;
+  struct nested_state *st = backend ? backend->ctx : NULL;
+  if (!st || st->closed || !buffer || !st->parent_dmabuf)
+    return false;
+  if (!gpu_ensure_surface(st))
+    return false;
+  if (buffer->nplanes <= 0 || buffer->fd < 0)
+    return false;
+  if (st->gpu_shown == buffer) {
+    gpu_request_frame(st);
+    wl_surface_damage(st->gpu_surface, 0, 0, buffer->width, buffer->height);
+    wl_surface_commit(st->gpu_surface);
+    if (wl_display_flush(st->display) < 0 && errno != EAGAIN)
+      nested_log(st, "gpu flush failed: %s", strerror(errno));
+    return true;
+  }
+
+  struct zwp_linux_buffer_params_v1 *params =
+      zwp_linux_dmabuf_v1_create_params(st->parent_dmabuf);
+  if (!params)
+    return false;
+  lws_dmabuf_backend_acquired(buffer);
+  for (int i = 0; i < buffer->nplanes; i++) {
+    zwp_linux_buffer_params_v1_add(
+        params, buffer->fd, (uint32_t)i, buffer->planes[i].offset,
+        buffer->planes[i].stride, (uint32_t)(buffer->modifier >> 32),
+        (uint32_t)(buffer->modifier & 0xffffffffu));
+  }
+  struct wl_buffer *parent_buffer = zwp_linux_buffer_params_v1_create_immed(
+      params, buffer->width, buffer->height, buffer->format, 0);
+  zwp_linux_buffer_params_v1_destroy(params);
+  if (!parent_buffer) {
+    lws_dmabuf_parent_released(buffer);
+    nested_log(st, "parent rejected dmabuf %ux%u format 0x%x modifier 0x%llx",
+               buffer->width, buffer->height, buffer->format,
+               (unsigned long long)buffer->modifier);
+    return false;
+  }
+  struct gpu_import *imp = calloc(1, sizeof(*imp));
+  if (!imp) {
+    lws_dmabuf_parent_released(buffer);
+    wl_buffer_destroy(parent_buffer);
+    return false;
+  }
+  imp->state = st;
+  imp->dmabuf = buffer;
+  imp->buffer = parent_buffer;
+  wl_list_insert(&st->gpu_imports, &imp->link);
+  wl_buffer_add_listener(parent_buffer, &gpu_release_listener, imp);
+
+  gpu_request_frame(st);
+  wl_surface_attach(st->gpu_surface, parent_buffer, 0, 0);
+  if (st->gpu_viewport) {
+    wp_viewport_set_source(st->gpu_viewport, wl_fixed_from_double(0.0),
+                           wl_fixed_from_double(0.0),
+                           wl_fixed_from_double((double)buffer->width),
+                           wl_fixed_from_double((double)buffer->height));
+    wp_viewport_set_destination(st->gpu_viewport, st->width, st->height);
+  }
+  wl_surface_damage(st->gpu_surface, 0, 0, buffer->width, buffer->height);
+  wl_surface_commit(st->gpu_surface);
+  st->gpu_shown = buffer;
+  if (wl_display_flush(st->display) < 0 && errno != EAGAIN)
+    nested_log(st, "gpu flush failed: %s", strerror(errno));
+  return true;
+}
+
+static void nested_hide_dmabuf(struct lws_backend *backend) {
+  struct nested_state *st = backend ? backend->ctx : NULL;
+  if (!st || st->closed || !st->gpu_surface || !st->gpu_shown)
+    return;
+  wl_surface_attach(st->gpu_surface, NULL, 0, 0);
+  wl_surface_commit(st->gpu_surface);
+  st->gpu_shown = NULL;
+  if (wl_display_flush(st->display) < 0 && errno != EAGAIN)
+    nested_log(st, "gpu hide flush failed: %s", strerror(errno));
+}
+
 /* ---- registry ------------------------------------------------------------- */
 
 static void registry_global(void *data, struct wl_registry *registry,
@@ -639,6 +852,20 @@ static void registry_global(void *data, struct wl_registry *registry,
     st->seat = wl_registry_bind(registry, name, &wl_seat_interface,
                                 st->seat_version);
     wl_seat_add_listener(st->seat, &seat_listener, st);
+  } else if (strcmp(interface, wl_subcompositor_interface.name) == 0 &&
+             !st->subcompositor) {
+    st->subcompositor =
+        wl_registry_bind(registry, name, &wl_subcompositor_interface, 1);
+  } else if (strcmp(interface, zwp_linux_dmabuf_v1_interface.name) == 0 &&
+             !st->parent_dmabuf && version >= 3) {
+    st->parent_dmabuf = wl_registry_bind(
+        registry, name, &zwp_linux_dmabuf_v1_interface, 3);
+    zwp_linux_dmabuf_v1_add_listener(st->parent_dmabuf,
+                                     &parent_dmabuf_listener, st);
+  } else if (strcmp(interface, wp_viewporter_interface.name) == 0 &&
+             !st->parent_viewporter) {
+    st->parent_viewporter =
+        wl_registry_bind(registry, name, &wp_viewporter_interface, 1);
   }
 }
 
@@ -713,6 +940,49 @@ static void nested_destroy(struct lws_backend *backend) {
     wl_event_source_remove(st->source);
     st->source = NULL;
   }
+  if (st->gpu_shown && st->gpu_surface)
+    nested_hide_dmabuf(backend);
+  if (st->gpu_frame_cb) {
+    wl_callback_destroy(st->gpu_frame_cb);
+    st->gpu_frame_cb = NULL;
+  }
+  /* Parent dmabuf imports may hold pointers into lws_dmabuf_buffer objects that
+   * lws_destroy has already released; only tear down the parent proxies. */
+  struct gpu_import *imp, *imp_tmp;
+  wl_list_for_each_safe(imp, imp_tmp, &st->gpu_imports, link) {
+    wl_list_remove(&imp->link);
+    if (imp->buffer)
+      wl_buffer_destroy(imp->buffer);
+    free(imp);
+  }
+  wl_list_init(&st->gpu_imports);
+  if (st->gpu_viewport) {
+    wp_viewport_destroy(st->gpu_viewport);
+    st->gpu_viewport = NULL;
+  }
+  if (st->gpu_subsurface) {
+    wl_subsurface_destroy(st->gpu_subsurface);
+    st->gpu_subsurface = NULL;
+  }
+  if (st->gpu_surface) {
+    wl_surface_destroy(st->gpu_surface);
+    st->gpu_surface = NULL;
+  }
+  if (st->parent_viewporter) {
+    wp_viewporter_destroy(st->parent_viewporter);
+    st->parent_viewporter = NULL;
+  }
+  if (st->parent_dmabuf) {
+    zwp_linux_dmabuf_v1_destroy(st->parent_dmabuf);
+    st->parent_dmabuf = NULL;
+  }
+  if (st->subcompositor) {
+    wl_subcompositor_destroy(st->subcompositor);
+    st->subcompositor = NULL;
+  }
+  free(st->formats);
+  st->formats = NULL;
+  st->nformats = st->formats_cap = 0;
   for (int i = 0; i < NESTED_BUFFERS; i++)
     nested_buffer_destroy(&st->buffers[i]);
   free(st->stage);
@@ -774,6 +1044,11 @@ static void nested_destroy(struct lws_backend *backend) {
   backend->attach = NULL;
   backend->detach = NULL;
   backend->destroy = NULL;
+  backend->show_dmabuf = NULL;
+  backend->hide_dmabuf = NULL;
+  backend->dmabuf_supported = false;
+  backend->dmabuf_formats = NULL;
+  backend->dmabuf_format_count = 0;
 }
 
 /* Wait until xdg_surface.configure arrives, bounded so a broken parent cannot
@@ -812,6 +1087,7 @@ bool lws_wayland_backend_open(struct lws_backend *backend,
     return false;
   }
   st->verbose = config->verbose;
+  wl_list_init(&st->gpu_imports);
   st->requested_width =
       config->width > 0 ? config->width : 1080;
   st->requested_height =
@@ -847,7 +1123,7 @@ bool lws_wayland_backend_open(struct lws_backend *backend,
                st->wm_base ? "yes" : "no");
     goto fail;
   }
-  /* Let seat capabilities/device creation arrive. */
+  /* Let seat capabilities and parent dmabuf format/modifier events arrive. */
   wl_display_roundtrip(st->display);
 
   st->surface = wl_compositor_create_surface(st->compositor);
@@ -907,6 +1183,23 @@ bool lws_wayland_backend_open(struct lws_backend *backend,
   backend->detach = nested_detach;
   backend->present = nested_present;
   backend->destroy = nested_destroy;
+  wl_list_init(&st->gpu_imports);
+  if (st->parent_dmabuf && st->subcompositor && st->nformats > 0) {
+    backend->dmabuf_supported = true;
+    backend->dmabuf_formats = st->formats;
+    backend->dmabuf_format_count = st->nformats;
+    backend->show_dmabuf = nested_show_dmabuf;
+    backend->hide_dmabuf = nested_hide_dmabuf;
+    nested_log(st, "GPU dmabuf pass-through ready (%zu format/modifier "
+                   "combinations)",
+               st->nformats);
+  } else if (st->verbose) {
+    nested_log(st,
+               "parent lacks GPU dmabuf pass-through (dmabuf=%s subcompositor=%s "
+               "formats=%zu); clients use wl_shm",
+               st->parent_dmabuf ? "yes" : "no",
+               st->subcompositor ? "yes" : "no", st->nformats);
+  }
   if (st->verbose)
     nested_log(st, "nested window ready: %dx%d (parent compositor %s)",
                st->width, st->height, "connected");

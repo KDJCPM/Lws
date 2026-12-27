@@ -17,7 +17,7 @@
 #include <xdg-shell-server-protocol.h>
 #include <xdg-toplevel-icon-v1-server-protocol.h>
 
-#define LWS_VERSION "0.3.0"
+#define LWS_VERSION "0.4.0"
 #define LWS_MAX_INPUTS 24
 #define LWS_COLS 4
 
@@ -26,6 +26,11 @@ struct lws_backend;
 struct lws_toplevel;
 struct lws_surface;
 struct lws_icon;
+struct lws_subsurface;
+struct lws_viewport;
+struct lws_dmabuf_buffer;
+struct lws_presentation_feedback;
+struct lws_extra_protocols;
 
 enum lws_backend_kind {
   LWS_BACKEND_DRM = 0,        /* default: standard DRM/KMS output (libdrm) */
@@ -99,6 +104,34 @@ struct lws_frame_callback {
   struct wl_list link;
 };
 
+/* One wl_subsurface relationship: `surface` is a child of `parent`. */
+struct lws_subsurface {
+  struct lws *lws;
+  struct lws_surface *surface;
+  struct lws_surface *parent;
+  struct wl_resource *resource;
+  int x, y;              /* committed position relative to parent */
+  int pending_x, pending_y;
+  bool pending_position;
+  bool sync;             /* wl_subsurface.set_sync (cached commits) */
+  bool placed;           /* in parent->children list */
+  struct wl_list link;   /* parent->children, bottom to top */
+};
+
+/* wp_viewport state for one surface (double-buffered on commit). */
+struct lws_viewport {
+  struct lws_surface *surface;
+  struct wl_resource *resource;
+  bool has_source;
+  double source_x, source_y, source_w, source_h;
+  bool has_destination;
+  int destination_w, destination_h;
+  bool pending_source, pending_destination;
+  bool pending_has_source, pending_has_destination;
+  double pending_source_x, pending_source_y, pending_source_w, pending_source_h;
+  int pending_destination_w, pending_destination_h;
+};
+
 /* A wl_surface. A toplevel owns at most one; popups are not implemented. */
 struct lws_surface {
   struct lws *lws;
@@ -119,10 +152,35 @@ struct lws_surface {
   uint32_t *image;
   int image_w, image_h;
   uint64_t image_serial;
+  /* True once a non-NULL buffer has been committed (shm, dmabuf or
+   * single-pixel), independent of whether a CPU image exists. xdg mapping
+   * and unmap-on-attach(NULL) use this instead of `image`. */
+  bool has_content;
 
   int buffer_scale;
   uint32_t buffer_transform;
   bool destroyed;
+
+  /* Subsurface tree: a surface is either a toplevel/role surface or the child
+   * of one. `children` holds lws_subsurface.link entries in stacking order
+   * (bottom first, above the parent image). */
+  struct lws_surface *parent;
+  struct lws_subsurface *subsurface;
+  struct wl_list children;
+
+  /* wp_viewporter state. */
+  struct lws_viewport *viewport;
+
+  /* Committed dmabuf buffer, if the surface currently displays GPU memory.
+   * Owned by the dmabuf module; backend show/hide callbacks consume it. */
+  struct lws_dmabuf_buffer *dmabuf;
+
+  /* wp_presentation feedback objects waiting for the next presentation. */
+  struct wl_list presentation_feedbacks;
+
+  /* wp_content_type_v1 / wp_tearing_control_v1 hints. */
+  uint32_t content_type;
+  bool tearing_hint;
 };
 
 /* A mapped xdg_toplevel. Lws keeps exactly one active (visible) window and
@@ -238,6 +296,7 @@ struct lws {
   /* Private module state. */
   void *input_state;
   void *control_state;
+  struct lws_extra_protocols *extra;
 
   /* Cached time for the recent-tasks header. */
   char clock_text[16];
@@ -252,6 +311,9 @@ int lws_run(struct lws *lws);
 void lws_destroy(struct lws *lws);
 void lws_schedule_repaint(struct lws *lws);
 void lws_repaint_now(struct lws *lws);
+/* Called by the nested GPU backend when the parent presented a frame; forwards
+ * pending frame callbacks and presentation feedback for the visible surface. */
+void lws_gpu_frame_done(struct lws *lws, struct lws_surface *surface);
 void lws_request_exit(struct lws *lws, int code);
 const char *lws_socket_path(const struct lws *lws);
 struct lws_toplevel *lws_task_at(struct lws *lws, int index);
@@ -341,6 +403,28 @@ char *lws_strdup_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2
 int64_t lws_now_ms(void);
 bool lws_mkdir_p(const char *path, int mode);
 void lws_unlink_quiet(const char *path);
+
+/* --- subcompositor.c --- */
+void lws_subcompositor_init(struct lws *lws);
+void lws_subsurface_surface_destroyed(struct lws_surface *surface);
+void lws_subsurface_commit(struct lws_surface *surface);
+void lws_subsurface_child_commit(struct lws_surface *surface);
+
+/* --- viewporter.c --- */
+void lws_viewporter_init(struct lws *lws);
+void lws_viewport_surface_destroyed(struct lws_surface *surface);
+void lws_viewport_commit(struct lws_surface *surface);
+void lws_viewport_size(const struct lws_surface *surface, int buffer_w,
+                       int buffer_h, int *width, int *height);
+void lws_viewport_source(const struct lws_surface *surface, int buffer_w,
+                         int buffer_h, double *x, double *y, double *w,
+                         double *h);
+
+/* --- render.c surface tree --- */
+struct lws_canvas;
+void lws_render_surface_tree(struct lws *lws, struct lws_surface *surface,
+                             struct lws_canvas *canvas, double x, double y,
+                             double width, double height, int depth);
 
 /* --- main.c / probe.c helpers --- */
 int lws_main(int argc, char **argv);

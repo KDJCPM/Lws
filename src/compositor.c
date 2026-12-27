@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "lws.h"
 #include "backend.h"
+#include "dmabuf.h"
+#include "extra_protocols.h"
 
 #include <limits.h>
 #include <signal.h>
@@ -107,15 +109,38 @@ void lws_repaint_now(struct lws *lws) {
   }
   lws->repaint_pending = false;
 
-  lws_render_frame(lws);
-
-  /* Frame callbacks for the visible window are delivered with the frame.
-   * render.c renders the frame; core owns the wl_surface callback plumbing. */
+  /* GPU pass-through: when the visible window has a dmabuf buffer and the
+   * backend can hand it to the parent compositor/display, show it directly
+   * (zero-copy) and skip the CPU canvas for this frame. The CPU canvas is
+   * still composed for overview, shm clients, screenshots and recording. */
+  struct lws_surface *visible = NULL;
   if (!lws->overview && lws->active && lws->active->mapped &&
       !lws->active->dead && lws->active->surface)
-    lws_surface_send_frame_callbacks(lws->active->surface);
+    visible = lws->active->surface;
+  bool gpu_direct = false;
+  if (lws->backend && lws->backend->show_dmabuf) {
+    if (visible && visible->dmabuf)
+      gpu_direct =
+          lws->backend->show_dmabuf(lws->backend, visible, visible->dmabuf);
+    else if (lws->backend->hide_dmabuf)
+      lws->backend->hide_dmabuf(lws->backend);
+  }
 
-  lws_output_present(lws);
+  if (!gpu_direct)
+    lws_render_frame(lws);
+
+  if (!gpu_direct) {
+    /* CPU path: frame callbacks for the visible window are delivered with the
+     * frame. render.c renders the frame; core owns the wl_surface callback
+     * plumbing. */
+    if (visible)
+      lws_surface_send_frame_callbacks(visible);
+    lws_output_present(lws);
+    lws_extra_present(lws, visible);
+  }
+  /* GPU path: the nested backend forwards the parent's wl_surface.frame done
+   * via lws_gpu_frame_done(), which sends the callbacks at presentation time.
+   * This paces clients to the parent compositor and avoids buffer starvation. */
   lws->frames++;
 }
 
@@ -431,6 +456,8 @@ static void lws_destroy_common(struct lws *lws, bool destroy_seat) {
     free(ic);
   }
 
+  lws_dmabuf_destroy(lws);
+  lws_extra_protocols_destroy(lws);
   lws_output_destroy(lws);
   if (display)
     wl_display_destroy(display);
@@ -555,6 +582,13 @@ struct lws *lws_create(const struct lws_config *config,
   if (!lws->wl_seat)
     goto fail;
 
+  /* Standard protocol globals. dmabuf is only advertised when the display
+   * backend can hand GPU buffers through to a parent compositor. */
+  lws_subcompositor_init(lws);
+  lws_viewporter_init(lws);
+  lws_extra_protocols_init(lws);
+  lws_dmabuf_init(lws);
+
   bool input_started = false;
   bool control_started = false;
   bool listen_attached = false;
@@ -672,6 +706,15 @@ int lws_run(struct lws *lws) {
     lws->running = false;
   }
   return lws->exit_code;
+}
+
+void lws_gpu_frame_done(struct lws *lws, struct lws_surface *surface) {
+  if (!lws || !surface || surface->destroyed)
+    return;
+  if (!lws_surface_visible(surface))
+    return;
+  lws_surface_send_frame_callbacks(surface);
+  lws_extra_present(lws, surface);
 }
 
 void lws_destroy(struct lws *lws) {

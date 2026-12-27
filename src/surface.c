@@ -3,6 +3,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "lws.h"
 
+#include "dmabuf.h"
+#include "extra_protocols.h"
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -236,6 +239,19 @@ bool lws_surface_copy_buffer(struct lws_surface *surface,
                              struct wl_resource *buffer) {
   if (!surface || surface->destroyed || !buffer)
     return false;
+  uint32_t solid = 0;
+  if (lws_single_pixel_buffer_color(buffer, &solid)) {
+    uint32_t *one = malloc(sizeof(uint32_t));
+    if (!one)
+      return false;
+    one[0] = solid;
+    free(surface->image);
+    surface->image = one;
+    surface->image_w = 1;
+    surface->image_h = 1;
+    surface->image_serial++;
+    return true;
+  }
   struct wl_shm_buffer *shm = wl_shm_buffer_get(buffer);
   if (!shm)
     return false;
@@ -379,12 +395,26 @@ void lws_surface_commit(struct lws_surface *surface) {
     surface->pending_attach = false;
     pending_guard_remove_for_surface(surface);
     attached = true;
-    if (!buffer) {
-      /* attach(NULL) + commit unmaps the surface. */
+    struct lws_dmabuf_buffer *dmabuf =
+        buffer ? lws_dmabuf_from_resource(buffer) : NULL;
+    if (dmabuf) {
+      /* GPU memory: forward it to the display backend; no CPU copy and no
+       * immediate release (the backend releases it when the parent/scanout
+       * is done). */
+      lws_dmabuf_surface_set(surface, dmabuf);
       lws_surface_clear_image(surface);
+      surface->has_content = true;
     } else {
-      (void)lws_surface_copy_buffer(surface, buffer);
-      wl_buffer_send_release(buffer);
+      lws_dmabuf_surface_clear(surface);
+      if (!buffer) {
+        /* attach(NULL) + commit unmaps the surface. */
+        lws_surface_clear_image(surface);
+        surface->has_content = false;
+      } else {
+        (void)lws_surface_copy_buffer(surface, buffer);
+        surface->has_content = (surface->image != NULL);
+        wl_buffer_send_release(buffer);
+      }
     }
   }
 
@@ -402,6 +432,11 @@ void lws_surface_commit(struct lws_surface *surface) {
                                   &surface->image_h,
                                   surface->buffer_transform);
   }
+
+  lws_viewport_commit(surface);
+  lws_subsurface_commit(surface);
+  if (surface->subsurface)
+    lws_subsurface_child_commit(surface);
 
   /* xdg.c applies title/app_id/icon state, sends initial configure and
    * maps/unmaps the toplevel. */
@@ -432,6 +467,10 @@ void lws_surface_destroy(struct lws_surface *surface) {
     lws_seat_surface_gone(lws, surface);
 
   pending_guard_remove_for_surface(surface);
+  lws_dmabuf_surface_destroyed(surface);
+  lws_viewport_surface_destroyed(surface);
+  lws_subsurface_surface_destroyed(surface);
+  lws_extra_surface_gone(surface);
 
   struct callback_wrap *wrap, *next;
   wl_list_for_each_safe(wrap, next, &surface->callbacks, cb.link) {
@@ -468,6 +507,8 @@ struct lws_surface *lws_surface_create(struct lws *lws,
   surface->buffer_scale = 1;
   surface->buffer_transform = WL_OUTPUT_TRANSFORM_NORMAL;
   wl_list_init(&surface->callbacks);
+  wl_list_init(&surface->children);
+  wl_list_init(&surface->presentation_feedbacks);
   wl_list_insert(&lws->surfaces, &surface->link);
   wl_resource_set_implementation(resource, &surface_implementation, surface,
                                  surface_resource_destroy);

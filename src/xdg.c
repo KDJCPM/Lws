@@ -527,8 +527,7 @@ static void maybe_map_toplevel(struct lws_toplevel *t) {
   if (!t->initial_configure_sent || !t->configured)
     return;
   struct lws_surface *surface = t->surface;
-  if (!surface || surface->destroyed || !surface->image ||
-      surface->image_w <= 0 || surface->image_h <= 0)
+  if (!surface || surface->destroyed || !surface->has_content)
     return;
   lws_xdg_toplevel_mapped(t);
 }
@@ -547,7 +546,7 @@ void lws_xdg_surface_commit(struct lws_surface *surface) {
     /* xdg_surface without a toplevel role (the popup stub, or a client that
      * committed before assigning a role). Send a single bare configure so the
      * client is not stuck waiting. */
-    if (!t->initial_configure_sent && surface->image) {
+    if (!t->initial_configure_sent && surface->has_content) {
       const uint32_t serial = wl_display_next_serial(lws->display);
       t->configure_serial = serial;
       t->initial_configure_sent = true;
@@ -565,7 +564,7 @@ void lws_xdg_surface_commit(struct lws_surface *surface) {
   }
 
   if (t->mapped) {
-    if (!surface->image) {
+    if (!surface->has_content) {
       /* attach(NULL) + commit unmaps an xdg_toplevel (the resource stays
        * alive and the client may map it again later). */
       lws_xdg_toplevel_unmapped(t);
