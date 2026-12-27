@@ -215,7 +215,7 @@ $(BUILD)/libdrm-$(1)/.stamp: $(2)
 	$(NINJA) -C $(BUILD)/libdrm-$(1) >$(BUILD)/libdrm-$(1).build.log 2>&1 || \
 		{ tail -60 $(BUILD)/libdrm-$(1).build.log; false; }
 	rm -f $(BUILD)/$(1)/lib/libdrm.so*
-	find $(BUILD)/libdrm-$(1) -maxdepth 1 -name 'libdrm.so*' \
+	find $(BUILD)/libdrm-$(1) -maxdepth 1 -name 'libdrm.so*' ! -type d \
 		-exec cp -a {} $(BUILD)/$(1)/lib/ \;
 	ls -la $(BUILD)/$(1)/lib/libdrm.so*; \
 	touch $$@

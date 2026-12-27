@@ -1,414 +1,353 @@
 # Lws
 
-**一个纯 C 的独立 Wayland 合成器，面向 Android 10 ARM64。**
+**一个纯 C 的标准 Wayland 合成器：DRM/KMS、嵌套 Wayland、Headless。**
 
-Lws 直接接管 Android 屏幕来显示 Wayland 客户端：连接上来的程序直接铺满整个
-output，没有标题栏，桌面没有任务栏；打开新窗口时前一个窗口自动最小化；
-`Ctrl+End` 立即进入“最近任务”网格。它不依赖 Android 端的 Zygone 守护进程、
-Magisk 模块或配套 App，也不需要 Java、dex、JNI 或 `app_process`。
+Lws 用标准的 Linux 图形栈接管显示，不再创建 Android SurfaceFlinger 图层，
+也不使用 `libgui`、Java、dex、JNI 或 `app_process`：
 
-和 [Zygone](https://github.com/ravindu644/zygone) 一样，Lws 的 Android 屏幕
-路径是自带的；不同之处是 Lws 用**纯 C** 直接调用 SurfaceFlinger 的
-`SurfaceComposerClient`（通过 `dlopen("libgui.so")`）创建全屏图层，自己合成
-Wayland 画面。除 Android 系统库外的依赖全部编译成动态库，随包放在
-`lib/` 下，可执行文件通过 **RUNPATH `$ORIGIN/../lib`** 找到它们。
+- **DRM/KMS**（默认）：通过 `libdrm` 直接做 atomic modeset / page flip，dumb buffer
+  软件合成，自己拥有 connector/CRTC——和 labwc/KWin 的 DRM 后端是同一类标准做法。
+- **嵌套 Wayland**（`--backend=wayland` 或 `LWS_BACKEND=wayland`）：像 labwc 的
+  `WLR_BACKENDS=wayland` 一样，把 Lws 作为 `xdg_toplevel` 嵌进另一个 Wayland
+  合成器（labwc/KWin/weston），并转发父合成器的键盘、鼠标、触摸输入。
+- **Headless**（`--no-output`）：只合成到内存，适合离屏、截图、录屏和 CI。
+
+Lws **不要求 root**，不会停止 SurfaceFlinger/composer，也不依赖 Android 私有
+显示 ABI。任何需要特权或系统状态的事情（例如在 Android 设备上把面板从 Android
+交出来）都由外部环境完成；Lws 本身只用标准设备权限运行，像普通 Linux 合成器
+一样。
 
 仓库：<https://github.com/KDJCPM/Lws>  
 作者：<https://github.com/KDJCPM>  
-发布：[v0.2.0](https://github.com/KDJCPM/Lws/releases/tag/v0.2.0) · CI：[Actions](https://github.com/KDJCPM/Lws/actions)
+发布：[v0.3.0](https://github.com/KDJCPM/Lws/releases/tag/v0.3.0) · CI：[Actions](https://github.com/KDJCPM/Lws/actions)
 
 ![最近任务界面](docs/screenshot.png)
 
-| 无图标窗口（首字母回退） | `xdg_toplevel_icon_v1` 真实图标 | 滚动与选中 |
-|---|---|---|
-| ![无图标](docs/screenshot.png) | ![真实图标](docs/screenshot-icons.png) | ![滚动](docs/screenshot-scroll.png) |
+| 真实图标与首字母回退 | 滚动与选中 |
+|---|---|
+| ![图标](docs/screenshot-icons.png) | ![滚动](docs/screenshot-scroll.png) |
 
 ## 特性
 
-- **纯 C**：整个项目只有 C 源码（`src/*.c`、`src/*.h`）；没有 Java、Kotlin、
-  C++、JNI、dex、APK 或 `app_process` 助手。
-- **Android 10 ARM64 单包**：Android 10（API 29）ARM64 的 `bin/lws` +
-  `lib/`；由 NDK 交叉编译，动态链接 bionic。除 Android 系统库外，所有依赖
-  （`liblws.so`、`libwayland-server.so`、`libffi.so`）都在包里，并通过
-  `$ORIGIN/../lib` 解析。
-- **直接 SurfaceFlinger 图层**：以 root 运行，用 `dlopen("libgui.so")` 解析
-  Android 10 的 `SurfaceComposerClient` 私有 ABI，调用
-  `createSurfaceChecked` 创建 RGBA_8888 全屏 root layer；因为 Android 10 的
-  WindowManager 给壁纸/应用窗口的 z 序是 11000/21000，新图层默认 z=0 会被压在
-  下面，Lws 还会按 Android 10 的 `Transaction` 内存布局（vtable + 内联默认构造
-  的成员布局）调用 `setLayer(INT_MAX-1)`/`show`/`apply(false)` 把它提到最上层。
-  然后取 `SurfaceControl::getSurface()`，把其中的 `ANativeWindow` 交给
-  `ANativeWindow_lock`/`unlockAndPost` 呈现。不需要 WindowManager、Activity、
-  Java 或 Zygone 的屏幕进程。
-- **全屏、无装饰**：每个 `xdg_toplevel` 都按 output 尺寸配置为
-  `activated | fullscreen`，由合成器铺满整个 output；不画标题栏、边框、任务栏。
-  同时实现 `zxdg_decoration_manager_v1` 的 server-side 模式，让客户端也不画 CSD
-  标题栏。
-- **新窗口最小化旧窗口**：任意时刻只有一个窗口可见（最近激活的那个）；其他窗口
-  处于最小化状态，不再收到 frame callback，不会在后台空转。
-- **最近任务**：`Ctrl+End` 直接进入，无动画。界面按
-  [`docs/recent-tasks.svg`](docs/recent-tasks.svg) 绘制：墨黑背景、顶部
-  `strftime` 时间/日期、4 列网格、圆形图标、标题、每格右上角的关闭 `×`。
-- **图标**：优先使用客户端通过 `xdg_toplevel_icon_v1` 提供的像素图标；没有图标
-  时使用标题首字母。中文标题取拼音首字母（`原神` → `Y`、`紫薇` → `Z`、
-  `冰箱` → `B`），首字母圆的颜色按 [`docs/icon-colours.txt`](docs/icon-colours.txt)
-  的 A–Z 对照表。
-- **键盘 / 鼠标 / 触摸**：
-  - 最近任务中方向键在 4 列网格里移动选择，`Enter` 进入选中的窗口，
-    `Esc` 返回当前窗口；
-  - 鼠标左键单击格子进入窗口；单击格子右上角的 `×` 关闭窗口；
-  - 触摸单击进入窗口或点 `×` 关闭；上下滑动（或鼠标滚轮）滚动网格；
-  - `Ctrl+End` 在最近任务中再次按下会进入选中的窗口。
-- **时间日期**：`strftime(3)` 生成 `%H:%M:%S` 和 `%Y-%m-%d`，最近任务显示时每秒
-  刷新；本地时区。
-- **无头模式**：`--no-output` 不打开任何显示、不需要 root，甚至不需要 Android
-  系统库（除了 bionic 本身）；仍然提供完整 Wayland socket、输入注入、PNG 截图
-  和 PNG 序列录制，适合离屏渲染、截屏、录屏和 CI 测试。
-- **输入**：同一进程直接打开 `/dev/input/event*`，读取触摸屏、键盘、鼠标、
-  触摸板；Android 输出默认 `EVIOCGRAB` 触摸屏和安全的键盘/鼠标，避免 Android
-  同时响应。也支持 `--evdev` 指定设备。
-- **零本机构建**：仓库只通过 GitHub Actions 编译（Debian 13 容器 + Android
-  NDK r27c）。本机不需要 Android SDK，也不在本机编译。
+- **纯 C**：只有 C 源码（`src/*.c`、`src/*.h`），没有 C++/Java/Kotlin/JNI/dex/
+  APK，也没有 `app_process` 助手或 payload 解包。
+- **标准显示后端**：
+  - **DRM/KMS + libdrm**：枚举 connector/encoder/CRTC，选择模式；优先 atomic
+    commit（清理遗留 plane 状态后设置 CRTC/connector/primary plane，失败回退
+    legacy `drmModeSetCrtc`）；dumb buffer + XRGB8888；page flip + 事件循环，
+    帧在翻转未完成时合并到 staging，避免撕裂；退出时清 FB/dumb buffer、drop
+    master。没有 root 检查，没有 SurfaceFlinger/libgui。
+  - **嵌套 Wayland**：`wl_display_connect()` 连接父合成器；绑定
+    `wl_compositor`/`wl_shm`/`xdg_wm_base`/`wl_seat`；创建固定尺寸
+    `xdg_toplevel`（title `Lws`，app_id `lws`）；`wl_shm` ARGB8888 双缓冲，带
+    buffer release 与合并；父合成器的键盘、指针、滚轮、触摸事件转发到 Lws
+    的 seat。父连接与 Lws 自己的 Wayland server 共用一个 `wl_event_loop`，
+    不阻塞子合成器。
+  - **Headless**：无显示、无 root、无 DRM；完整 Wayland server + 控制 socket +
+    PNG 截图/录制。
+- **全屏、无装饰窗口模型**：每个 `xdg_toplevel` 铺满整个 output；无标题栏、
+  无桌面任务栏；新窗口最小化旧窗口。
+- **最近任务**：`Ctrl+End` 立即进入，无动画；4 列网格、圆形图标、标题、右上角
+  `×`；`strftime` 时间/日期；`xdg_toplevel_icon_v1` 图标；无图标按首字母回退
+  （中文取拼音首字母，A–Z 配色表）。
+- **键盘/鼠标/触摸**：方向键选择、`Enter` 进入、`Esc` 返回；鼠标点击/触摸点击
+  进入或关闭；滚轮/触摸滑动滚动。DRM 后端默认经 `/dev/input` + `EVIOCGRAB`
+  接管输入；嵌套后端从父合成器接收输入；均可选 `--evdev`。
+- **完整的包**：Linux ARM64 与 Android 10 ARM64 两个包，均为 `bin/lws` + `lib/`，
+  **RUNPATH `$ORIGIN/../lib`**；除平台 C 运行时外所有依赖随包：`liblws.so`、
+  `libdrm`、`libwayland-server.so`、`libwayland-client.so`、`libffi`。
+- **不打包 Android 显示库**：没有 `libgui.so`/`libandroid.so`/`libutils.so`/
+  `libbinder*`；也没有 SurfaceFlinger ABI 逆向代码。
 
 ## 包结构
 
 ```
 lws/
-├── bin/
-│   └── lws                  # ELF 64-bit ARM aarch64，动态链接；RUNPATH=$ORIGIN/../lib
+├── bin/lws                    ELF aarch64；RUNPATH=$ORIGIN/../lib
 └── lib/
-    ├── liblws.so            # 合成器、xdg-shell、最近任务、渲染、Android 显示（RUNPATH=$ORIGIN）
-    ├── libwayland-server.so # Wayland 1.23.1 server 子集（RUNPATH=$ORIGIN）
-    └── libffi.so            # libwayland-server 的 closure 依赖（Android 构建不版本化）
+    ├── liblws.so              合成器 + DRM/KMS + 嵌套 Wayland + UI；RUNPATH=$ORIGIN
+    ├── libwayland-server.so   Wayland 1.23.1 server
+    ├── libwayland-client.so   Wayland 1.23.1 client（嵌套后端用）
+    ├── libdrm.so*             DRM/KMS 包装
+    └── libffi.so*             libwayland 的 closure 依赖
 ```
 
 依赖链：
 
 ```
 bin/lws
- ├─ liblws.so              ($ORIGIN/../lib)
- │   ├─ libwayland-server.so ($ORIGIN)
- │   │   └─ libffi.so        ($ORIGIN)
- │   └─ libffi.so
+ ├─ liblws.so
+ │   ├─ libdrm.so*
+ │   ├─ libwayland-server.so ── libffi.so*
+ │   ├─ libwayland-client.so ── libffi.so*
+ │   └─ libffi.so*
  ├─ libwayland-server.so
- ├─ libffi.so
- └─ Android 系统库：libc.so、libm.so、libdl.so（以及运行时 dlopen 的
-    libandroid.so / libgui.so / libutils.so / libbinder_ndk.so）
+ ├─ libwayland-client.so
+ ├─ libdrm.so*
+ ├─ libffi.so*
+ └─ 平台 C 运行时（Android: libc/libm/libdl；Linux: glibc/libm/libdl/libpthread）
 ```
 
-- **不打包** Android 系统库（bionic、libandroid、libgui、libutils、
-  libbinder_ndk 等）；这些由设备提供。
-- **不依赖** Java、dex、`app_process`、Zygone daemon/模块/APK。
-- 不要把 `bin/lws` 单独拷走；它需要旁边的 `../lib`。整个 `lws/` 目录（或压缩包解压
-  后的目录）一起搬运。
+- **Android 10 ARM64 包**：bionic 动态链。系统库只有 `libc.so`/`libm.so`/`libdl.so`；
+  其余（包括 libdrm、Wayland client/server、libffi）都在 `lib/`。
+- **Linux ARM64 包**：glibc 2.36+ 动态链（在 Debian bookworm 交叉构建，可运行于
+  Debian 12/13、Ubuntu 22.04/24.04、Android 上的 Linux 容器/Chroot）。系统库只有
+  glibc 的 `libc/libm/libdl/libpthread/ld-linux`；其余全部在 `lib/`。
+- 不要把 `bin/lws` 单独拷走，它需要旁边的 `../lib`。
 
 ## 运行
 
-### Android 10 ARM64（默认输出）
+### 嵌套到另一个 Wayland 合成器（无 root，推荐在桌面/容器里用）
 
-环境：Android 10（API 29）ARM64 设备，**已 root**；Wayland 客户端（例如
-`foot`、`weston-terminal` 或容器里的桌面程序）。
-
-```sh
-# 解压发布包
-tar -xzf lws-v0.2.0-android10-arm64.tar.gz
-
-# 把整个 lws/ 目录推到手机（必须保留 bin/ 与 lib/ 的相对位置）
-adb push lws /data/local/tmp/lws
-adb shell "su -c 'chmod -R 755 /data/local/tmp/lws/bin /data/local/tmp/lws/lib'"
-adb shell "su -c '/data/local/tmp/lws/bin/lws'"
-```
-
-启动后会打印：
-
-```
-Lws 0.2.0 android 1080x2400
-Wayland socket: /data/local/lws/wayland-0
-```
-
-然后客户端连接即可。容器或 chroot 里可以把 `/data/local/lws` bind mount 到
-`/run/lws`，并设置：
+在 labwc、KWin、weston 或任何支持 `xdg-shell` + `wl_shm` 的 Wayland 会话里：
 
 ```sh
-export XDG_RUNTIME_DIR=/run/lws
-export WAYLAND_DISPLAY=wayland-0
-foot
+# 解压 Linux ARM64 或 Android 10 ARM64 包
+tar -xzf lws-v0.3.0-linux-arm64.tar.gz
+
+# 方式一：环境变量（类似 WLR_BACKENDS=wayland）
+LWS_BACKEND=wayland ./lws/bin/lws
+
+# 方式二：命令行
+./lws/bin/lws --backend=wayland --size 1080x570
+
+# 父合成器不在默认 WAYLAND_DISPLAY 时：
+./lws/bin/lws --backend=wayland --parent-display /run/user/1000/wayland-0
 ```
 
-如果客户端和 Lws 在同一个 Linux 环境里：
+启动后 Lws 会打印自己的子 socket（嵌套模式默认 `lws-0`，避免和父合成器的
+`wayland-0` 冲突）：
+
+```
+Lws 0.3.0 wayland 1080x570
+Wayland socket: /run/user/1000/lws-0
+```
+
+让客户端连接 Lws（而不是父合成器）：
 
 ```sh
-XDG_RUNTIME_DIR=/data/local/lws WAYLAND_DISPLAY=wayland-0 foot
+WAYLAND_DISPLAY=lws-0 foot
+# 或者显式指定子 socket：
+./lws/bin/lws --backend=wayland --socket wayland-1
+WAYLAND_DISPLAY=wayland-1 foot
 ```
 
-常用选项：
+- 父连接取 `$WAYLAND_DISPLAY`；`--parent-display` / `LWS_PARENT_WAYLAND_DISPLAY`
+  可覆盖（当子进程的 `WAYLAND_DISPLAY` 要指向 Lws 自己的 socket 时很有用，
+  CI 的嵌套测试就是这样做的）。
+- 嵌套窗口固定为 `--size`（默认 1080x570）：Lws 设置
+  `xdg_toplevel.set_min_size/set_max_size`，按父合成器的 configure 得到最终尺寸；
+  不支持运行中改变窗口大小（改变尺寸请重启并传 `--size`）。
+- 鼠标/键盘/触摸由父合成器转发；Lws 内部 `Ctrl+End`、最近任务、输入法无关的
+  快捷键与 DRM/headless 完全一致。嵌套模式默认**不**打开 `/dev/input`，只有显式
+  `--evdev` 才会。
+- 无需 root、无需 `/dev/dri`、无需停止任何系统服务；在 Android 10 上只要有可用的
+  父 Wayland 合成器（例如 Linux 容器/Chroot 里的 labwc/KWin/weston），这个包就能
+  直接运行。
+
+### DRM/KMS（标准显示接管）
 
 ```sh
-bin/lws --help
-bin/lws --size 1080x2400        # 覆盖自动读取的屏幕尺寸
-bin/lws --no-grab               # 不抓取输入设备（默认抓取触摸屏与安全的键盘/鼠标）
-bin/lws --control /data/local/lws/ctl --screenshot /data/local/lws/shot.png
+# 默认 /dev/dri/card0，自动选择连接器/首选模式
+./lws/bin/lws
+
+# 指定设备、连接器、模式
+./lws/bin/lws --drm-device /dev/dri/card0 --drm-connector DSI-1 \
+              --drm-mode 1272x2800
 ```
 
-退出：`Ctrl+C` / `SIGTERM`；或 `--exit-after 秒数`；或 control socket 的 `exit`。
-退出时释放输入抓取、关闭 Wayland socket，并让 SurfaceFlinger 丢弃图层（进程退出
-时自动发生）。
+DRM 后端使用标准 KMS：
 
-> Android 输出直接使用 Android 10 的私有 `libgui` ABI；只在 AOSP/接近 AOSP 的
-> Android 10 上验证过符号。厂商 ROM 改写 ABI 时可能失败，日志会指出缺失的符号。
-> 屏幕方向目前使用面板自然方向（`wm size`），不跟随 Android 的旋转。
+- 打开 `/dev/dri/cardN`，`drmSetMaster()`，选择 connected connector + mode；
+- atomic modeset 优先（清理遗留 plane/CRTC 状态，设置 connector/CRTC/primary
+  plane；不支持 atomic 的驱动回退 legacy `drmModeSetCrtc`）；
+- dumb buffer + XRGB8888，CPU 软件合成；page flip 事件驱动呈现；
+- 没有 root 检查：只要进程对 DRM 节点有读写权限（通常 `video` 组 / udev ACL /
+  对应用户），并且 **DRM master 空闲**即可运行。
 
-### 无头模式（离屏 / 截屏 / 录屏）
+**Lws 不会停止 SurfaceFlinger 或 Android composer HAL，也不会要求 root。**
+在 Android 设备上，显示栈由 Android 占有；如果要在 Linux 容器/Chroot 里像
+KWin/labwc 那样用 DRM 接管面板，请在外部完成显示栈交接（例如 droid-drm-takeover
+的“停止 framework + composer HAL、把 card 节点交给 Linux 侧”流程），再以普通
+用户/`video` 组权限运行 Lws。Lws 只负责标准 DRM/KMS 提交。在普通 Linux 机器或
+VM 上，只要 `/dev/dri/card*` 可访问且空闲即可直接运行。
 
-`--no-output` 完全跳过 Android 显示路径；不加载 `libgui`/`libandroid`，不需要 root。
+`--size` 在 DRM 后端被忽略（尺寸由 KMS mode 决定）。`--drm-mode` 支持 `WxH` 或
+`WxH@R`；不指定时使用 connector 的 preferred mode。
+
+### Headless（离屏/截图/录屏/CI）
 
 ```sh
-# 只合成，不碰 Android；默认 1080x570，与设计稿一致
-bin/lws --no-output --size 1080x570
-
-# 3 秒后退出并写一张 PNG
-bin/lws --no-output --screenshot /tmp/shot.png --exit-after 3
-
-# 自动化控制 socket（推荐测试与批量渲染）
-bin/lws --no-output --control /tmp/lws.ctl --exit-after 30
-
-# 录制 PNG 序列到目录（默认 30 fps）
-bin/lws --no-output --record /tmp/frames --record-fps 30
+./lws/bin/lws --no-output --size 1080x570
+./lws/bin/lws --no-output --screenshot /tmp/shot.png --exit-after 3
+./lws/bin/lws --no-output --control /tmp/lws.ctl --exit-after 30
+./lws/bin/lws --no-output --record /tmp/frames --record-fps 30
 ```
 
-无头模式可以：
-
-- 在普通 Linux 上配合 qemu 运行 ARM64 包做 CI 测试（见“测试”）；
-- 通过 control socket 注入按键、鼠标、触摸，抓取任意时刻的 PNG；
-- 通过 `--record` 得到 `frame-000000.png`、`frame-000001.png` … 序列，再用
-  ffmpeg 合成视频；
-- 不读取输入设备（除非 `--evdev`；无头默认不 grab）。
+无头模式不打开显示、不需要 root，也不需要 `/dev/dri` 或 `/dev/input`（除非显式
+`--evdev`）；完整提供 Wayland socket、控制 socket、PNG 截图和序列录制。
 
 ### 最近任务操作
 
 | 输入 | 操作 |
 |---|---|
-| `Ctrl+End` | 进入最近任务；已在最近任务中则进入当前选中的窗口 |
-| `←` `→` `↑` `↓` | 在 4 列网格中移动选择（到达边缘不循环） |
+| `Ctrl+End` | 进入最近任务；已在最近任务中则进入当前选中窗口 |
+| `←` `→` `↑` `↓` | 在 4 列网格中移动选择 |
 | `Enter` | 进入选中的窗口 |
-| `Esc` | 退出最近任务，回到之前的窗口（不切换） |
+| `Esc` | 退出最近任务，回到之前的窗口 |
 | 鼠标左键单击格子 | 进入该窗口 |
-| 鼠标左键单击格子右上角 `×` | 关闭该窗口（发 `xdg_toplevel.close`） |
+| 鼠标左键单击格子右上角 `×` | 关闭该窗口（`xdg_toplevel.close`） |
 | 鼠标滚轮 / 触摸上下滑动 | 滚动网格 |
 | 触摸单击格子 / `×` | 进入窗口 / 关闭窗口 |
 
-最近任务只显示已映射的 `xdg_toplevel`；任务按最近使用顺序（MRU）排列，当前窗口
-在最前面。打开新窗口会退出最近任务并显示新窗口。关闭当前窗口后，最近使用的下一个
-窗口自动成为当前窗口；全部关闭后是空白桌面。`Ctrl+End` 在空桌面也能进入空的最近
-任务界面，方便截图和检查布局。
+打开新窗口会退出最近任务并显示新窗口；关闭当前窗口后 MRU 下一个成为当前窗口。
 
-### 图标回退规则
+### 图标回退
 
-1. 客户端通过 `xdg_toplevel_icon_v1.add_buffer` 提供方形 `wl_shm` 图标，Lws 复制
-   像素；`set_icon` 在下一个 `wl_surface.commit` 生效，`set_icon(NULL)` 清空。
-   多种尺寸时选择最接近目标显示尺寸（76 × `宽度/1080` 像素）的一档。
-2. 没有可用图标时，取标题（没有标题则取 `app_id`，再没有则 `Untitled`）：
-   - ASCII 字母/数字：取第一个字母数字并大写；
-   - 汉字：取第一个字的拼音首字母（Unihan `kMandarin`/`kHanyuPinyin`，见
-     `src/cjk_initial.h`，`原神` → `Y`）；
-   - 其他字符：`?`（灰色圆）。
-3. 首字母圆的颜色按 A–Z 对照表；`K`/`X` 等深色底使用浅色字 `#e0e0e0`，其余 `#222`。
+优先使用 `xdg_toplevel_icon_v1` 的 `wl_shm` 图标；没有时取标题首字母（ASCII 取
+首字母数字，中文取拼音首字母，如 `原神` → `Y`），颜色按
+[`docs/icon-colours.txt`](docs/icon-colours.txt) 的 A–Z 表。
 
 ## 命令行
 
 ```
 bin/lws [options]
 
---no-output              无头合成；不需要显示、root 或 Android 库
---size WxH               输出尺寸（无头默认 1080x570；Android 默认读 wm size）
---width N --height N     分开指定输出宽高
---socket NAME            Wayland socket 名（默认 wayland-0）
---runtime-dir DIR        socket 所在目录（默认 $XDG_RUNTIME_DIR；
-                         Android 输出否则 /data/local/lws；无头模式否则 /tmp/lws-UID）
+--backend NAME           drm（默认）| wayland | headless
+--nested                 --backend=wayland 的别名
+--no-output              --backend=headless 的别名
+--parent-display NAME    嵌套模式的父 Wayland socket（默认 $WAYLAND_DISPLAY；
+                         也可用 LWS_PARENT_WAYLAND_DISPLAY）
+--size WxH               headless/嵌套窗口尺寸（默认 1080x570）；DRM 忽略
+--width N --height N     分开指定尺寸
+--drm-device PATH        DRM card 节点（默认 /dev/dri/card0）
+--drm-connector NAME     连接器（精确或子串，如 DSI-1）
+--drm-mode MODE          KMS 模式 WxH 或 WxH@R（默认 preferred）
+--socket NAME            子 Wayland socket（默认 wayland-0；嵌套默认 lws-0）
+--runtime-dir DIR        子 socket 目录（默认 $XDG_RUNTIME_DIR，否则 /tmp/lws-UID）
 --control PATH           自动化控制 socket
---screenshot FILE        退出及收到 SIGUSR1 时写当前帧 PNG
---record DIR             运行时写 PNG 帧序列
+--screenshot FILE        退出及 SIGUSR1 截图
+--record DIR             运行中写 PNG 序列
 --record-fps N           录制帧率（默认 30）
---evdev PATH             只用指定输入设备（可重复）
---grab / --no-grab       抓取触摸屏/键盘/鼠标；Android 输出默认抓取，无头默认不抓
---no-cursor              不画软件鼠标指针
---exit-after SECONDS     运行指定秒数后退出（0 为不退出）
+--evdev PATH             输入设备（可重复）；DRM 默认扫描 evdev，嵌套/headless
+                         只在显式给出时使用
+--grab / --no-grab       EVIOCGRAB；DRM 默认开，嵌套/headless 默认关
+--no-cursor              不画软件指针
+--exit-after SECONDS     运行指定秒数后退出
 -v, --verbose            更多日志
 -h, --help               帮助
 -V, --version            版本
 ```
 
+环境变量：
+
+- `LWS_BACKEND=drm|wayland|headless`：等价于 `--backend`，方便像
+  `WLR_BACKENDS=wayland` 一样嵌入。
+- `LWS_PARENT_WAYLAND_DISPLAY=NAME`：嵌套模式的父 socket，等价于
+  `--parent-display`。
+- `WAYLAND_DISPLAY`、`XDG_RUNTIME_DIR`：标准 Wayland 语义；嵌套模式默认用它连接
+  父合成器。
+
 ### 自动化控制 socket
 
-`--control PATH` 绑定一个 AF_UNIX 流套接字（模式 0600），每行一条命令，返回一行
-`ok ...` 或 `err ...`：
+`--control PATH` 绑定 AF_UNIX 流套接字（0600），每行一条命令：
 
 ```
 status                          -> ok overview=0 active=0 selected=0 tasks=3 scroll=0
 list                            -> ok 3 foot|hmcl|原神
-key ctrl+end                    -> 按下并释放组合键
-key left|right|up|down|enter|esc|a..z|0..9|tab|space|backspace|delete
-click X Y                       -> 绝对坐标移动并左键单击
-move X Y                        -> 绝对坐标移动指针
-scroll N                        -> 滚轮 N 格（正数向下）
+key ctrl+end | left | right | up | down | enter | esc | a..z | 0..9 | ...
+click X Y | move X Y | scroll N
 touch down X Y | touch move X Y | touch up
-swipe X1 Y1 X2 Y2 [steps] [ms]  -> 触摸拖动
-screenshot PATH                 -> 立即写当前帧 PNG
-exit                            -> 退出合成器
+swipe X1 Y1 X2 Y2 [steps] [ms]
+screenshot PATH | exit
 ```
 
-`status` 的索引是 MRU 任务列表中的下标，没有时为 `-1`。这个接口用于测试、离线
-批量渲染和远程自动化；普通使用不需要它。
+## 为什么不再是 SurfaceFlinger 图层
+
+v0.2.0 通过 `libgui.so` 的私有 ABI 在 SurfaceFlinger 里创建 root layer。那条路
+依赖 Android 私有 ABI、需要 root，并且用反推的 `Transaction` 内存布局提升 z 序，
+不是标准 Wayland 合成器做法。v0.3.0 已完全删除这套代码：
+
+- 没有 `android_display.c`、`libgui.so`/`libandroid.so`/`libbinder*`、`dlopen`
+  私有 Android 符号，也没有 `SurfaceControl`/`ANativeWindow`；
+- 没有 root 检查、没有停 `surfaceflinger`/composer、没有 Android 权限降级；
+- 显示输出是标准 **DRM/KMS**（libdrm）或 **嵌套 Wayland** 客户窗口；两者都是
+  labwc/KWin 等标准合成器使用的后端类型。
+- Android 10 ARM64 包与 Linux ARM64 包是同一份纯 C 代码、同一套后端，只是 C
+  运行时不同。
 
 ## 构建
 
-**不要在本机编译。** 所有构建由 GitHub Actions 完成：
+**不要在本机编译 Lws。** 所有构建在 GitHub Actions 中完成：
 
-- `.github/workflows/ci.yml` 在干净的 `debian:trixie` 容器里运行
-  `scripts/setup-debian.sh`，安装 Android NDK r27c、`wayland-scanner`，以及
-  `sdkmanager` 所需的 JDK（只用于下载 NDK，不参与 Lws 构建）；
-- `make android dist` 依次构建共享库 `libffi.so`、`libwayland-server.so`、
-  `liblws.so` 和 `bin/lws`，打包成
-  `dist/lws-v0.2.0-android10-arm64.tar.gz`；
-- 构建 job 校验 `bin/lws` 是 AArch64 动态 ELF、RUNPATH 为 `$ORIGIN/../lib`、
-  `NEEDED` 中的非 Android 系统库全部存在于 `lib/`，并且包内没有 jar/dex/apk；
-- 测试 job 先构建 host 版本（同一套 C 代码 + 同一套 `bin/lib` 布局和 RUNPATH）
-  并跑完整测试；再把下载到的 ARM64 包解压，用 `qemu-aarch64-static` 加一个从
-  Android 10 系统镜像提取的最小 bionic sysroot 跑同一套测试；
-- 推送 `v*` tag（或手动 `workflow_dispatch` 指定 `tag_name`）会创建 GitHub
-  Release，附上 tar.gz、`SHA256SUMS` 和 `CHANGELOG.md`。
+- **Android 10 ARM64**（`debian:trixie` + Android NDK r27c）：
+  `make android` → `dist/lws-v0.3.0-android10-arm64.tar.gz`；
+- **Linux ARM64**（`debian:bookworm` + `gcc-aarch64-linux-gnu`，glibc 2.36 基线）：
+  `make linux` → `dist/lws-v0.3.0-linux-arm64.tar.gz`；
+- **Host x86-64**（测试用）：`make host` → `output/host/lws/`；
+- 两个包都走 `scripts/verify-package.sh`：AArch64 ELF、RUNPATH
+  `$ORIGIN/../lib`、非系统 `NEEDED` 全部在 `lib/`、包内无 Java/Android 显示库。
 
-下载构建产物：
+第三方依赖全部 vendored 并交叉编译为共享库：
 
-```sh
-gh run download --repo KDJCPM/Lws --name lws-android10-arm64
-tar -xzf lws-v0.2.0-android10-arm64.tar.gz
-```
+- `third_party/libdrm`（2.4.124，meson 构建；Android/host 用原生，Linux ARM64 交叉）；
+- `third_party/wayland`（1.23.1 完整 client + server 子集；协议由 `wayland-scanner`
+  生成）；
+- `third_party/libffi`（3.4.7）；
+- `third_party/stb`、`third_party/fonts`（字体）、`src/us.xkb`、
+  `src/cjk_initial.h`。
 
-或从 [Releases](https://github.com/KDJCPM/Lws/releases/latest) 下载。
+### 测试
 
-### 构建细节
+CI 测试 job 对同一份代码跑四遍完整套件（每次 **569 项检查**）：
 
-- **libffi**：从 `third_party/libffi` 配置成共享库（Android 用 NDK
-  `aarch64-linux-android29-clang`，host 用本机 `cc`），产物复制到
-  `lib/libffi.so`（Android 的 libtool 配置不版本化共享库）。
-- **libwayland-server**：`third_party/wayland` 的 1.23.1 server 子集，
-  `-shared -Wl,-soname,libwayland-server.so -Wl,-rpath,'$ORIGIN'`，链接
-  `libffi.so`。
-- **liblws**：合成器、`xdg-shell`、输入、最近任务、渲染、Android 显示接口；
-  `-Wl,-rpath,'$ORIGIN'`。
-- **bin/lws**：CLI、输入探针、`entry`；链接 `liblws`、`libwayland-server`、
-  `libffi`；`-Wl,-rpath,'$ORIGIN/../lib' -Wl,--enable-new-dtags`。Android 的
-  bionic linker 只支持 DT_RUNPATH（不支持 DT_RPATH），所以显式使用
-  `--enable-new-dtags`。
-- **Android 系统库**：链接时只用 bionic 的 `libc`、`libm`、`libdl`；运行时
-  `dlopen` 系统 `libandroid.so`（`ANativeWindow_*`）以及 `libgui.so`、
-  `libutils.so`、`libbinder_ndk.so`（SurfaceFlinger 图层）。它们不进入包内。
+1. **host headless**：`output/host/lws/bin/lws --no-output`；
+2. **host nested**：在 `weston --backend=headless`（1080×570）里
+   `--backend=wayland`；验证嵌套输出 + 父输入路径下的全部 UI/控制行为；
+3. **Android 10 ARM64 包**：解压 release 包，`qemu-aarch64-static -L` + Android 10
+   bionic sysroot（linker64/libc/libm/libdl）；验证真实包动态链与无头运行；
+4. **Linux ARM64 包**：解压 release 包，`qemu-aarch64-static -L
+   /usr/aarch64-linux-gnu`；验证 Linux 包动态链与无头运行。
 
-`make host` / `make check` 用于 CI 的 host 测试，不会产出 Android 发布物；用户
-要求的 Android 10 ARM64 包只由 `make android` 生成。
+结果、截图与尚未在 CI 验证的 DRM 真机部分见
+[`docs/VERIFICATION.md`](docs/VERIFICATION.md)；后端细节见
+[`docs/ANDROID10-ABI.md`](docs/ANDROID10-ABI.md) 已删除，DRM/嵌套设计见
+[`docs/BACKENDS.md`](docs/BACKENDS.md)。
 
-## 架构
+## 限制
 
-```
-纯 C 进程（root，Android 输出）
-  CLI / 输入探针 (main.c, probe.c)
-        │
-        ▼
-  liblws.so ── libwayland-server.so ── libffi.so
-   ├─ Wayland 协议：wl_surface / wl_shm / xdg-shell / icon / decoration
-   ├─ 窗口管理：MRU、全屏、最小化、关闭兜底
-   ├─ 最近任务/渲染：CPU 合成、stb_truetype 字体、PNG
-   └─ android_display.c
-        ├─ dlopen("libgui.so") → SurfaceComposerClient::getDefault /
-        │   createSurfaceChecked / SurfaceControl::getSurface
-        ├─ Android 10 Transaction 布局 → setLayer(INT_MAX-1)/show/apply(false)
-        ├─ dlopen("libandroid.so") → ANativeWindow_lock / unlockAndPost
-        └─ 输出 RGBA_8888 到 SurfaceFlinger 顶层 root 图层
-```
-
-- **`src/compositor.c`**：Wayland display、输出、MRU 窗口管理、重绘调度、
-  退出/截图/录制定时器。
-- **`src/surface.c` / `src/xdg.c`**：`wl_surface`、shm 缓冲复制、frame callback、
-  `xdg-shell`、`xdg-toplevel-icon-v1`、`xdg-decoration`。
-- **`src/seat.c`**：`wl_seat`、XKB keymap、键盘/指针/触摸转发与焦点、`Ctrl+End`。
-- **`src/overview.c` / `src/render.c` / `src/text.c`**：最近任务布局与输入、CPU
-  渲染、stb_truetype 字体与 PNG。
-- **`src/main.c` / `src/input.c` / `src/probe.c` / `src/util.c`**：命令行、无头
-  启动、evdev、控制 socket、Android 显示打开/关闭。
-- **`src/android_display.c`**：纯 C 的 `libgui` ABI 调用和 `ANativeWindow` 呈现。
-- **`src/entry.c`**：`main` → `lws_main` 的薄入口。
-- **`third_party/wayland`**（MIT，Wayland 1.23.1 server 子集）、**`third_party/libffi`**
-  （MIT）、**`third_party/stb`**（stb_truetype / stb_image_write，public domain/MIT）、
-  **`third_party/fonts`**（Noto Sans SC OFL、DejaVu 字体许可）。
-- `src/us.xkb` 取自 Zygone（GPL-3.0-or-later）的美式键位表；`src/cjk_initial.h` 由
-  Unicode Unihan 数据生成。
-
-Lws 不复用 Zygone 的 daemon/模块/APK/Java 助手，只沿用了其输入经验与美式 XKB
-keymap；Android 屏幕层现在是 Lws 自己的纯 C `libgui` ABI 实现。整个项目以
-GPL-3.0-or-later 发布。
-
-### 不实现 / 已知限制
-
-- 单个 output、单个可见窗口；不支持窗口移动、缩放、平铺、多显示器。
-- 不实现真正的 `xdg_popup`（菜单/提示框）与 `wl_subsurface`；不实现
-  `linux-dmabuf`。`xdg_popup` 只创建一个立即 `popup_done` 的占位对象；客户端只能
-  使用 `wl_shm` 软件缓冲。适合终端、编辑器、轻度桌面应用；视频/游戏类 GPU 客户端
-  性能有限。
-- 不实现剪贴板（`wl_data_device`）、输入法、layer-shell、Xwayland 集成。
-- Android 输出依赖 Android 10 的私有 `libgui`/`SurfaceComposerClient` ABI（符号
-  按 VNDK v29 核对）；只在 Android 10 上设计，不保证 Android 11+ 或厂商改写 ABI
-  的 ROM。`libgui.so` 加载失败/符号缺失/SurfaceFlinger 拒绝时会打印具体原因。
-- Android 输出需要 root：创建 SurfaceFlinger 根图层、打开 `/dev/input` 并抓取
-  设备。root uid 0 在 Android 10 的权限检查中被视为 system/root，可访问
-  SurfaceFlinger。图层创建后默认 z=0；Lws 用一套按 Android 10 VNDK v29 反推并
-  核对的 `Transaction` 内存布局（其默认构造函数是内联的，libgui 不导出）调用
-  `setLayer(INT_MAX-1)`、`show`、`apply(false)`，把它提到系统 UI 之上。若某个
-  ROM 缺少 Transaction vtable/方法符号，Lws 会打印警告并保留 z=0（可能被 Android
-  界面遮挡）；若 `apply` 返回错误则启动失败。详见
-  [`docs/ANDROID10-ABI.md`](docs/ANDROID10-ABI.md)。
-- Android 输出使用面板自然方向，不跟随系统旋转；横屏使用建议用 `--size` 调整或
-  在无头模式渲染。
-- 不主动关闭屏幕/调整亮度/音量，也不接管电源键；`/sys/power/wake_lock` 为
-  best-effort（若可写则保持亮屏）；退出用 `Ctrl+C`、`--exit-after`、control
-  socket 或终止进程。
-- 关闭 `×` 先发送标准 `xdg_toplevel.close`；若客户端 500 ms 内不响应，Lws 会强制
-  把该窗口从任务列表移除。
-- 输入热插拔：启动时扫描 `/dev/input/event*`；运行中新增设备需要重启 Lws。
-- 测试环境没有 Android 设备/SurfaceFlinger：默认输出的真机路径未在 CI 中实跑；
-  CI 验证的是同一包在 Android 10 bionic 下的无头合成、`libgui` 符号与 ABI
-  的静态核对，以及 `Transaction` 布局在 VNDK v29 `libgui.so` 反汇编中的核对。
-  真机上首次运行请用 `-v` 查看已解析的符号与 `layer z-order: ... applied` 日志。
-
-## 测试
-
-CI 的 `test` job 对同一份纯 C 代码跑两遍完整测试：
-
-1. **host**：`make host` 产出 `output/host/lws/bin/lws`（与 Android 包相同的
-   `bin/` + `lib/` 布局、RUNPATH `$ORIGIN/../lib`），原生运行；
-2. **qemu + Android 10 bionic sysroot**：把发布的 ARM64 包解压到
-   `extracted/lws/`，用 `qemu-aarch64-static -L build/android10-sysroot` 运行
-   `extracted/lws/bin/lws --no-output`。sysroot 由
-   `scripts/fetch-android10-sysroot.sh` 从 Android 10 系统镜像提取
-   `linker64`、`libc.so`、`libm.so`、`libdl.so`。
-
-覆盖 T1 空最近任务布局、T2 MRU/首字母/最小化/方向键/Enter/Esc/Ctrl+End、
-T3 真实图标与回退、T4 点击 `×` 与 500ms 兜底关闭、T5 触摸滑动/自动滚动/点击/
-滚轮、T6 时钟每秒刷新、T7 退出截图。当前结果与截图见
-[`docs/VERIFICATION.md`](docs/VERIFICATION.md)。
+- **软件合成**：DRM 后端使用 CPU canvas + dumb buffer，不依赖 GPU/EGL/GBM；
+  高分辨率高刷新率和大面积动画会很吃 CPU。没有硬件光标平面/overlay。
+- **DRM 私有硬件差异**：Android 手机的 KMS 驱动（如 msm）对 dumb buffer / atomic
+  / page flip 的支持因内核/厂商而异；Lws 使用标准 libdrm 接口，并在失败时打印
+  具体步骤。真机接管前建议先用 `--no-output` 验证 Lws，再在 Linux VM 或已交接
+  显示的设备上测试 DRM。
+- **单输出、单可见窗口**：不支持多显示器、窗口移动/缩放/平铺、旋转（使用模组
+  自然方向）；`xdg_popup` 为立即关闭的占位；`wl_subsurface`、`linux-dmabuf`、
+  剪贴板、输入法、layer-shell、Xwayland 均未实现；客户端只能 `wl_shm`。
+- **嵌套窗口固定尺寸**：`--size` 固定 min/max，父合成器运行中改窗口大小不会
+  调整 Lws canvas；重开即可。
+- **输入**：使用标准 Linux evdev（不需要 libinput）和内置美式 XKB keymap；没有
+  libinput 的手势/设备热插拔（运行中新增设备需重启）；嵌套模式由父合成器提供
+  输入，父合成器的键盘布局/修饰键状态以按键事件为准（Lws 用 evdev keycode）。
+- **Android 10 包**：不是 Android 应用，不会在 Android 桌面里创建窗口/图层；
+  在原生 Android 上请用嵌套 Wayland 或 headless；要直接接管 Android 面板，使用
+  Linux ARM64 包并在 Linux 容器/Chroot 中按 KWin/labwc 的 DRM 交接方式运行。
+- **关闭 `×`**：先发 `xdg_toplevel.close`；500 ms 不响应则从任务列表强制移除。
+- **DRM 退出**：不恢复 Android 原先的 CRTC/FB 状态（显示栈已由外部停止）；
+  Linux 上退出后保留最后一帧/关闭 CRTC，由显示管理器或下次启动恢复。
 
 ## 许可与致谢
 
 - 本项目：GPL-3.0-or-later，见 [`LICENSE`](LICENSE)。
-- [Zygone](https://github.com/ravindu644/zygone)（GPL-3.0-or-later）：单文件打包
-  思路、Android 屏幕/输入经验、`src/us.xkb`。
-- [Wayland](https://wayland.freedesktop.org/)（MIT）与
+- [Zygone](https://github.com/ravindu644/zygone)（GPL-3.0-or-later）：单文件/输入
+  经验、`src/us.xkb`；v0.3.0 不再复用其 Android 屏幕层或 Java 助手。
+- [Wayland](https://wayland.freedesktop.org/)（MIT）、
   [wayland-protocols](https://gitlab.freedesktop.org/wayland/wayland-protocols)（MIT）。
+- [libdrm](https://gitlab.freedesktop.org/mesa/drm)（MIT）。
 - [libffi](https://github.com/libffi/libffi)（MIT）。
 - [stb](https://github.com/nothings/stb)（public domain / MIT）。
-- [Noto Sans SC](https://github.com/notofonts/noto-cjk)（SIL OFL 1.1）与
+- [Noto Sans SC](https://github.com/notofonts/noto-cjk)（SIL OFL 1.1）、
   [DejaVu fonts](https://dejavu-fonts.github.io/)。
-- Unicode Unihan 数据（Unicode License）用于生成拼音首字母表。
-- Android 的 `libgui`/`libandroid` 是 Android 系统组件；Lws 仅在运行时通过
-  `dlopen`/`dlsym` 调用其 ABI，未包含 AOSP 源码。Android 是 Google LLC 的商标；
-  本项目与 Google、Android 开源项目无隶属关系。
+- Unicode Unihan 数据（Unicode License）用于拼音首字母表。
+- 与 Google/Android 开源项目无隶属关系；Android 是 Google LLC 的商标。
