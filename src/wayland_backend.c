@@ -292,8 +292,9 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard,
   struct nested_state *st = data;
   if (!st || !st->lws)
     return;
-  lws_input_key(st->lws, key,
-                state == WL_KEYBOARD_KEY_STATE_PRESSED);
+  /* Wayland wl_keyboard.key carries the Linux evdev scancode; Lws's seat
+   * uses the same evdev codes internally. */
+  lws_input_key(st->lws, key, state == WL_KEYBOARD_KEY_STATE_PRESSED);
 }
 
 static void keyboard_modifiers(void *data, struct wl_keyboard *keyboard,

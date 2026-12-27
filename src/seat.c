@@ -249,7 +249,7 @@ static void keyboard_fill_keys(const struct lws *lws, struct wl_array *keys) {
       continue;
     uint32_t *slot = wl_array_add(keys, sizeof(*slot));
     if (slot)
-      *slot = code + 8; /* wl_keyboard keycodes are evdev + 8 */
+      *slot = code; /* Wayland wl_keyboard.key is the Linux evdev code */
   }
 }
 
@@ -327,7 +327,7 @@ static void keyboard_send_key(struct lws *lws, uint32_t code, bool pressed) {
   wl_resource_for_each(k, &lws->keyboard_resources) {
     if (wl_resource_get_client(k) != client)
       continue;
-    wl_keyboard_send_key(k, serial, time, code + 8, state);
+    wl_keyboard_send_key(k, serial, time, code, state);
   }
 }
 
