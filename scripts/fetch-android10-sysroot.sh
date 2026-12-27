@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Build a minimal Android 10 (API 29) ARM64 bionic sysroot so the static-free
-# Lws package can be executed under qemu-aarch64 for tests:
+# Build a minimal Android 10 (API 29) ARM64 bionic sysroot so the Android
+# package can be executed under qemu-aarch64 for tests:
 #   system/bin/linker64
 #   system/lib64/{libc.so,libm.so,libdl.so}
-# These are the only Android system libraries the headless Lws binary needs at
-# load time; libandroid/libgui/libutils/libbinder_ndk are dlopen()ed only for
-# the real SurfaceFlinger output, which qemu cannot provide.
+# These are the only Android system libraries the Lws package needs at load
+# time (Lws no longer uses libandroid/libgui/SurfaceFlinger).
 #
 # Source: Google's Android 10 default ARM64 emulator system image
 # (arm64-v8a-29_r08.zip, SHA-1 fa0d67d7430fcc84b2fe2508ea81e92ac644e264).

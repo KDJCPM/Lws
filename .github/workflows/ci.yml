@@ -202,9 +202,43 @@ jobs:
         if-no-files-found: ignore
         retention-days: 14
 
+  drm-smoke:
+    name: DRM/KMS VM smoke test (virtio-gpu)
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - name: Install git
+      run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+
+    - uses: actions/checkout@v5
+
+    - name: Trust checkout
+      run: git config --global --add safe.directory '*'
+
+    - name: Install host, QEMU, busybox and a kernel with virtio-gpu
+      run: scripts/setup-drm-vm.sh
+
+    - name: Build host package
+      run: make -j"$(nproc)" host
+
+    - name: Boot Linux VM (virtio-gpu) and run Lws DRM/KMS backend
+      run: scripts/drm-vm-test.sh output/host/lws /tmp/lws-drm-vm.log
+
+    - name: Upload DRM VM log
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: lws-drm-vm-log
+        path: /tmp/lws-drm-vm.log
+        if-no-files-found: ignore
+        retention-days: 14
+
   release:
     name: Publish release
-    needs: [build-android, build-linux, test]
+    needs: [build-android, build-linux, test, drm-smoke]
     if: inputs.tag_name || github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:

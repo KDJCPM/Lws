@@ -309,10 +309,8 @@ CI 测试 job 对同一份代码跑四遍完整套件（每次 **569 项检查**
 4. **Linux ARM64 包**：解压 release 包，`qemu-aarch64-static -L
    /usr/aarch64-linux-gnu`；验证 Linux 包动态链与无头运行。
 
-结果、截图与尚未在 CI 验证的 DRM 真机部分见
-[`docs/VERIFICATION.md`](docs/VERIFICATION.md)；后端细节见
-[`docs/ANDROID10-ABI.md`](docs/ANDROID10-ABI.md) 已删除，DRM/嵌套设计见
-[`docs/BACKENDS.md`](docs/BACKENDS.md)。
+结果与截图见 [`docs/VERIFICATION.md`](docs/VERIFICATION.md)；DRM/KMS、嵌套
+Wayland 和后端依赖链的设计见 [`docs/BACKENDS.md`](docs/BACKENDS.md)。
 
 ## 限制
 

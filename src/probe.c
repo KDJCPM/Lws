@@ -1,5 +1,4 @@
-/* Input device discovery and grabbing, shared by the Android launcher and the
- * headless compositor.
+/* Input device discovery and grabbing for the DRM/KMS and headless backends.
  * Copyright (C) 2026 KDJCPM and contributors
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
@@ -9,8 +8,8 @@
  * to the compositor if it will be understood there.
  *
  * When grabbing is requested, a device is taken with EVIOCGRAB only if it has
- * no power or volume keys: those keys belong to Android, and grabbing them
- * would leave no way to wake the phone or turn the volume down outside Lws.
+ * no power or volume keys: those keys usually belong to the system, and
+ * grabbing them would leave no way to wake the machine or change volume.
  */
 #include "lws.h"
 
