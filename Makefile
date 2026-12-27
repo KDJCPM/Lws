@@ -149,7 +149,8 @@ $(GEN_CLIENT)/xdg-toplevel-icon-v1-client-protocol.c: protocols/xdg-toplevel-ico
 # $(BUILD)/<p>/lib/libffi.so* (Android: unversioned; Linux: .so.8).
 
 define build_libffi
-$(BUILD)/libffi-$(1)/.stamp:
+$(BUILD)/libffi-$(1)/.stamp: | $(BUILD)
+	mkdir -p $(BUILD)
 	rm -rf $(BUILD)/libffi-$(1) $(BUILD)/$(1)/lib
 	cp -r third_party/libffi $(BUILD)/libffi-$(1)
 	mkdir -p $(BUILD)/$(1)/lib
@@ -207,7 +208,8 @@ $(BUILD)/meson-linux64.ini: | $(BUILD)
 	} > $@
 
 define build_libdrm
-$(BUILD)/libdrm-$(1)/.stamp: $(2)
+$(BUILD)/libdrm-$(1)/.stamp: $(2) | $(BUILD)
+	mkdir -p $(BUILD)
 	rm -rf $(BUILD)/libdrm-$(1)
 	$(MESON) setup $(BUILD)/libdrm-$(1) $(LIBDRM_SRC) $(3) $(LIBDRM_OPTS) \
 		--wrap-mode=nodownload >$(BUILD)/libdrm-$(1).setup.log 2>&1 || \
