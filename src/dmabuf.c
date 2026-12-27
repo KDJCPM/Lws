@@ -310,20 +310,6 @@ create_dmabuf_buffer(struct dmabuf_params *p, struct wl_client *client,
   return buf;
 }
 
-static void finish_params(struct dmabuf_params *p, bool destroy) {
-  /* A successfully used params object cannot be reused; keep its fd ownership
-   * transferred to the buffer (or close it). */
-  if (destroy && p->resource) {
-    struct wl_resource *res = p->resource;
-    p->resource = NULL;
-    p->used = true;
-    wl_resource_set_user_data(res, NULL);
-    wl_resource_destroy(res);
-    params_close_fd(p);
-    free(p);
-  }
-}
-
 static void params_create(struct wl_client *client,
                           struct wl_resource *resource, int32_t width,
                           int32_t height, uint32_t format, uint32_t flags) {
@@ -367,15 +353,18 @@ static void params_create_immed(struct wl_client *client,
       create_dmabuf_buffer(p, client, buffer_id, width, height, format, flags,
                            &ok);
   if (!ok || !buf) {
-    /* The params object is destroyed after create_immed; report a protocol
-     * error on the params resource before teardown. */
+    /* create_immed has no 'created' event; a failure may terminate the client
+     * with a fatal protocol error. The params object remains alive until the
+     * client destroys it. */
     wl_resource_post_error(resource,
                            ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_WL_BUFFER,
                            "could not create dmabuf wl_buffer");
-    finish_params(p, true);
     return;
   }
-  finish_params(p, true);
+  /* The client destroys the params object after create_immed (Mesa does
+   * create_immed immediately followed by destroy). Do not destroy it here:
+   * the incoming destroy would then reference an already-deleted object and
+   * the server would raise "invalid object". */
 }
 
 static const struct zwp_linux_buffer_params_v1_interface params_impl = {

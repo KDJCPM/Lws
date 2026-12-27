@@ -23,7 +23,11 @@ Lws **不要求 root**，不会停止 SurfaceFlinger/composer，也不依赖 And
 
 仓库：<https://github.com/KDJCPM/Lws>  
 作者：<https://github.com/KDJCPM>  
-发布：[v0.4.0](https://github.com/KDJCPM/Lws/releases/tag/v0.4.0) · CI：[Actions](https://github.com/KDJCPM/Lws/actions)
+发布：[v0.4.1](https://github.com/KDJCPM/Lws/releases/tag/v0.4.1) · CI：[Actions](https://github.com/KDJCPM/Lws/actions)
+
+> **v0.4.1**：修复真实 GPU 客户端（Mesa `create_immed`）下 dmabuf 参数对象被提前
+> 销毁导致的 `invalid object`；用 Adreno 829 + turnip 实测 `vkmark` 通过 Lws 保持
+> 硬件渲染（约 1 万 FPS）。v0.4.0 用户请升级。
 
 ![最近任务界面](docs/screenshot.png)
 
@@ -45,6 +49,13 @@ Lws **不要求 root**，不会停止 SurfaceFlinger/composer，也不依赖 And
 | GPU 客户端可见 | Lws 最近任务（概览） |
 |---|---|
 | ![GPU 可见](docs/screenshot-gpu.png) | ![GPU 概览](docs/screenshot-gpu-overview.png) |
+
+真实 Adreno 829 + Mesa 27 turnip 通过 Lws 运行 `vkmark`（`Adreno (TM) 829`，
+约 1 万 FPS），以及按 `Ctrl+End` 后的 Lws 概览（任务 `vkmark 2017.08`）：
+
+| vkmark / Adreno 通过 Lws | 概览（GPU 子表面隐藏） |
+|---|---|
+| ![vkmark Adreno](docs/screenshot-vkmark-adreno.png) | ![vkmark 概览](docs/screenshot-vkmark-overview.png) |
 
 ## 特性
 
@@ -141,7 +152,7 @@ bin/lws
 
 ```sh
 # 解压 Linux ARM64 或 Android 10 ARM64 包
-tar -xzf lws-v0.4.0-linux-arm64.tar.gz
+tar -xzf lws-v0.4.1-linux-arm64.tar.gz
 
 # 方式一：环境变量（类似 WLR_BACKENDS=wayland）
 LWS_BACKEND=wayland ./lws/bin/lws
@@ -157,7 +168,7 @@ LWS_BACKEND=wayland ./lws/bin/lws
 `wayland-0` 冲突）：
 
 ```
-Lws 0.4.0 wayland 1080x570
+Lws 0.4.1 wayland 1080x570
 Wayland socket: /run/user/1000/lws-0
 ```
 
@@ -335,9 +346,9 @@ v0.2.0 通过 `libgui.so` 的私有 ABI 在 SurfaceFlinger 里创建 root layer�
 （`make check` 跑 569 项套件）：
 
 - **Android 10 ARM64**（`debian:trixie` + Android NDK r27c）：
-  `make android` → `dist/lws-v0.4.0-android10-arm64.tar.gz`；
+  `make android` → `dist/lws-v0.4.1-android10-arm64.tar.gz`；
 - **Linux ARM64**（`debian:bookworm` + `gcc-aarch64-linux-gnu`，glibc 2.36 基线）：
-  `make linux` → `dist/lws-v0.4.0-linux-arm64.tar.gz`；
+  `make linux` → `dist/lws-v0.4.1-linux-arm64.tar.gz`；
 - **Host x86-64**（测试用）：`make host` → `output/host/lws/`；
 - 两个包都走 `scripts/verify-package.sh`：AArch64 ELF、RUNPATH
   `$ORIGIN/../lib`、非系统 `NEEDED` 全部在 `lib/`、包内无 Java/Android 显示库。
@@ -373,9 +384,15 @@ CI 测试 job 对同一份代码跑四遍完整套件（每次 **569 项检查**
 - `weston-subsurfaces`、`weston-scaler`、`weston-presentation-shm`、
   `weston-simple-shm` 在 Lws 上运行并做像素断言。
 
-另有 **DRM/KMS VM 冒烟**（QEMU virtio-gpu）和本地可复现的 **GPU 嵌套直通测试**
-（`scripts/gpu-nested-test.sh`：父 weston GL + `weston-simple-dmabuf-egl` + 父
-截图对比可见/概览）。
+另有 **DRM/KMS VM 冒烟**（QEMU virtio-gpu）和本地可复现的 **GPU 嵌套直通测试**：
+
+- `scripts/gpu-nested-test.sh`：父 weston GL + `weston-simple-dmabuf-egl` + 父
+  截图对比可见/概览（dmabuf 传统 `create` 路径）；
+- `scripts/gpu-vkmark-test.sh`：通过 `LWS_WAYLAND_WRAPPER`（如 `../wayland`）
+  运行真实 `vkmark`，断言选择 Adreno/turnip 而非 llvmpipe、无
+  `invalid object`/WSI 错误、父截图有 GPU 画面（Mesa `create_immed` 路径）。
+  容器内实测 Adreno 829 / 约 1 万 FPS，详见
+  [`docs/VERIFICATION.md`](docs/VERIFICATION.md)。
 
 结果与截图见 [`docs/VERIFICATION.md`](docs/VERIFICATION.md)；DRM/KMS、嵌套
 Wayland、GPU/dmabuf 直通、协议和后端依赖链的设计见
@@ -389,9 +406,11 @@ Wayland、GPU/dmabuf 直通、协议和后端依赖链的设计见
   绕过 CPU 合成。没有硬件光标平面/overlay，没有 EGL/GL 合成器。
 - **GPU/dmabuf 范围**：仅嵌套后端、仅顶层表面；dmabuf 子表面（例如视频/浏览器
   的 dmabuf 子表面）未支持；需要父合成器提供 `zwp_linux_dmabuf_v1` v3+ 与
-  `wl_subcompositor`；父不提供时客户端回退 `wl_shm`。直接 DRM 后端的 dmabuf/
-  direct scanout、显式同步（`wp_linux_drm_syncobj_v1`）、dmabuf feedback v4+
-  未实现。`--screenshot`/`--record` 不包含父合成器直接显示的 GPU 内容。
+  `wl_subcompositor`；父不提供时客户端回退 `wl_shm`。已在容器内用 Adreno 829 +
+  Mesa 27 turnip 实测 `vkmark`（`create_immed`）和 `weston-simple-dmabuf-egl`
+  （`create`）；直接 DRM 后端的 dmabuf/direct scanout、显式同步
+  （`wp_linux_drm_syncobj_v1`）、dmabuf feedback v4+ 未实现。`--screenshot`/
+  `--record` 不包含父合成器直接显示的 GPU 内容。
 - **DRM 私有硬件差异**：Android 手机的 KMS 驱动（如 msm）对 dumb buffer / atomic
   / page flip 的支持因内核/厂商而异；Lws 使用标准 libdrm 接口，并在失败时打印
   具体步骤。真机接管前建议先用 `--no-output` 验证 Lws，再在 Linux VM 或已交接

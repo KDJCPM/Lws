@@ -1,6 +1,6 @@
 # Standard display backends
 
-Lws v0.4.0 is a standard Wayland compositor. It has no SurfaceFlinger/libgui
+Lws v0.4.1 is a standard Wayland compositor. It has no SurfaceFlinger/libgui
 code, does not require root, and never stops Android services. Display output
 comes from one of three backends selected with `--backend` (or `LWS_BACKEND`).
 On top of the backends Lws exposes a set of standard protocols; in nested mode
@@ -200,7 +200,12 @@ dmabuf in a parent subsurface above that canvas:
    (`add`, `create`, `create_immed`, `destroy`) and creates its own `wl_buffer`
    objects for dmabufs. A client `wl_surface.attach` of such a buffer does not
    copy pixels: it becomes `surface->dmabuf` and the CPU image is cleared (the
-   surface still has `has_content=true` so xdg mapping works).
+   surface still has `has_content=true` so xdg mapping works). Both the legacy
+   `create` + `created` path and the immediate `create_immed` path are
+   supported; in both cases the params object stays alive until the client
+   sends `destroy` (Mesa's WSI does `create_immed` immediately followed by
+   `destroy` — destroying it server-side in `create_immed` causes an
+   `invalid object` protocol error, fixed in v0.4.1).
 4. When the visible toplevel has a dmabuf, `lws_repaint_now()` asks the nested
    backend to show it and skips the CPU canvas for that frame. The backend:
    - lazily creates a parent `wl_surface` + `wl_subsurface` above the Lws
@@ -261,6 +266,12 @@ Scope and caveats:
   software-composited (dumb buffers + wl_shm).
 - The parent's GPU import must succeed (same GPU/modifier set); Lws logs a
   warning and returns to the CPU path if `create_immed` fails.
+- Verified in the container with **Adreno 829 + Mesa 27 turnip** (Mesa's
+  `create_immed` path) using `vkmark` through Lws: `Device Name: Adreno (TM)
+  829`, ~10k-12k FPS, and the parent compositor displays the rendered frame;
+  see [VERIFICATION.md](VERIFICATION.md) and `scripts/gpu-vkmark-test.sh`.
+  `scripts/gpu-nested-test.sh` covers the legacy `create` path with
+  `weston-simple-dmabuf-egl` on a parent weston GL renderer.
 
 ## Headless backend
 

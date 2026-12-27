@@ -17,7 +17,7 @@
 #include <xdg-shell-server-protocol.h>
 #include <xdg-toplevel-icon-v1-server-protocol.h>
 
-#define LWS_VERSION "0.4.0"
+#define LWS_VERSION "0.4.1"
 #define LWS_MAX_INPUTS 24
 #define LWS_COLS 4
 

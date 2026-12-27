@@ -65,7 +65,7 @@ root check, and no stopping of SurfaceFlinger or Android services.
 | presentation, fractional-scale, cursor-shape, single-pixel, content-type, tearing-control, xdg-output, xdg-activation | `src/extra_protocols.c`, `src/extra_protocols.h` |
 | Seat, keyboard/pointer/touch, keymap, focus | `src/seat.c` |
 | Recent-tasks UI, renderer, fonts, cursor | `src/overview.c`, `src/render.c`, `src/text.c` |
-| Wayland test clients, protocol smoke, GPU smoke and integration tests | `tests/test_window.c`, `tests/test_protocols.c`, `tests/protocol-smoke.sh`, `tests/suite.py`, `tests/run-tests.sh`, `scripts/gpu-nested-test.sh` |
+| Wayland test clients, protocol smoke, GPU smoke and integration tests | `tests/test_window.c`, `tests/test_protocols.c`, `tests/protocol-smoke.sh`, `tests/suite.py`, `tests/run-tests.sh`, `scripts/gpu-nested-test.sh`, `scripts/gpu-vkmark-test.sh` |
 
 ## Backends and lifecycle
 
@@ -152,8 +152,12 @@ fractional-scale, cursor-shape, xdg-activation, presentation, subcompositor +
 viewporter on shm) and stock weston clients (subsurfaces, scaler, presentation,
 simple-shm) with pixel assertions. `scripts/gpu-nested-test.sh` reproduces GPU
 dmabuf pass-through using a parent weston GL renderer and
-`weston-simple-dmabuf-egl`; it needs a DRM render node and is run locally on
-GPU-capable hosts (CI has no GPU). CI runs the 569-check suite four ways:
+`weston-simple-dmabuf-egl` (legacy dmabuf `create` path); it needs a DRM
+render node and is run locally on GPU-capable hosts (CI has no GPU).
+`scripts/gpu-vkmark-test.sh` runs real `vkmark` through a supplied Wayland/GPU
+launcher (`LWS_WAYLAND_WRAPPER`) and asserts a hardware device (e.g. Adreno),
+no WSI/protocol errors and GPU content in the parent screenshot; this covers
+Mesa's `create_immed` path. CI runs the 569-check suite four ways:
 
 1. host, headless;
 2. host, nested (`LWS_TEST_BACKEND=nested`) inside `weston --backend=headless`;
