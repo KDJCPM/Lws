@@ -7,7 +7,7 @@ Wayland、headless 后端与 GPU/dmabuf 直通之上，补全了 `foot`/`wl-clip
 constraints / relative pointer、keyboard-shortcuts/idle inhibit、`wlr-screencopy`；
 并修复了 `wp_viewport` 在 wl_surface 销毁后被提前移除导致 `foot` 退出时
 `invalid object` 的问题。全部新增代码在 `liblws.so` 内，不增加外部依赖或包体积
-量级（本地重建 Linux ARM64 包 8,452,150 字节，较 v0.4.1 +38 KB；发布包 SHA/大小见文末）。
+量级（发布包 Linux ARM64 8,425,695 字节，较 v0.4.1 +11,747 字节；Android 8,412,667 字节，较 v0.4.1 +11,218 字节；SHA 见文末）。
 
 v0.4.0 阶段增加了嵌套 **GPU/dmabuf 直通** 和一组标准协议；v0.4.1 修复了真实
 GPU 客户端（Mesa `create_immed`）暴露的 dmabuf 参数对象生命周期错误（详见下文
@@ -116,13 +116,17 @@ v0.4.0 还修复了：`surface->image` 被误用作“有内容/可映射”导�
 改动仅在 `src/dmabuf.c` 的 `create_immed` 参数对象生命周期，不涉及 569 套件路径；
 CI 会重新跑四遍。
 
-CI 最近一次全绿：**v0.4.1 tag 运行
-[52064339492](https://github.com/KDJCPM/Lws/actions/runs/52064339492)**
-（提交 `b40f63e9d966`）：build-android、build-linux、drm-smoke、test、release
+CI 最近一次全绿：**v0.5.0 tag 运行
+[52072397787](https://github.com/KDJCPM/Lws/actions/runs/52072397787)**
+（提交 `5ae59c2d989d`）：build-android、build-linux、drm-smoke、test、release
 全部成功；test job 日志中 `ALL TESTS PASSED (569 checks)` 出现 4 次，协议冒烟
-`protocol smoke: PASS`，Android/Linux 包测试通过。修复分支运行
-[52063897126](https://github.com/KDJCPM/Lws/actions/runs/52063897126)
-（提交 `42a1be2`）同样全绿。
+`protocol smoke: PASS`、桌面兼容冒烟 `compat smoke: PASS`，Android/Linux 包测试
+通过。此前修复兼容冒烟 grep 的 main 运行
+[52071986248](https://github.com/KDJCPM/Lws/actions/runs/52071986248) 也全绿；
+首次 main 运行 [52071323866](https://github.com/KDJCPM/Lws/actions/runs/52071323866)
+在 compat 阶段失败：Debian trixie 的 weston 客户端 `WAYLAND_DEBUG` 输出对象格式为
+`#`（本地 Ubuntu 为 `@`），而断言只匹配 `@`；实际 `confined()`/`locked()`/
+`relative_motion()` 事件都已出现。已改为匹配 `[@#]`。
 
 ## 协议冒烟测试（CI + 本地）
 
@@ -354,29 +358,35 @@ DRM backend 未改动；v0.4.1 CI 会重新运行该 job。
 
 ## 发布
 
-- Release：[v0.4.1](https://github.com/KDJCPM/Lws/releases/tag/v0.4.1)
+- Release：[v0.5.0](https://github.com/KDJCPM/Lws/releases/tag/v0.5.0)
 - Tag 运行：
-  [52064339492](https://github.com/KDJCPM/Lws/actions/runs/52064339492)
-  （提交 `b40f63e9d966`）：build-android、build-linux、drm-smoke、test、
-  release 全部成功；4×569 检查、协议冒烟、DRM VM 均通过。
+  [52072397787](https://github.com/KDJCPM/Lws/actions/runs/52072397787)
+  （提交 `5ae59c2d989d`）：build-android、build-linux、drm-smoke、test、
+  release 全部成功；4×569 检查、协议冒烟、桌面兼容冒烟、DRM VM 均通过。
 - Assets（均从 Release 下载并用 `sha256sum -c` 校验通过）：
-  - `lws-v0.4.1-linux-arm64.tar.gz` — 8,413,948 字节，SHA-256
-    `ee2c0a4d970a685d7ad161a03828f72ce3ebc6ab77aadf707f69f1b9d2cb2504`
-  - `lws-v0.4.1-android10-arm64.tar.gz` — 8,401,449 字节，SHA-256
-    `16909aed68b01c6441777434ed99984f4d77460c33db397c78031169e8c099ba`
+  - `lws-v0.5.0-linux-arm64.tar.gz` — 8,425,695 字节，SHA-256
+    `744ce23b43118a0a50ccf955c9829107b2479f23ce05d518e78574ac266ac190`
+  - `lws-v0.5.0-android10-arm64.tar.gz` — 8,412,667 字节，SHA-256
+    `2e8f8cf5c53e3858cc4ac444e91ffacf76de634c3d616807a9f03d5b5e4819a0`
   - `SHA256SUMS`、`CHANGELOG.md`
-- 发布资产本地复核：
-  - Linux 包 `--version` → `Lws 0.4.1 (b40f63e9d966)`；Android 包在
-    qemu + Android 10 bionic 下 → `Lws 0.4.1 (b40f63e9d966)`；
-  - 两个包原生/qemu headless 截图正常；
+- 发布资产本地复核（aarch64 Ubuntu 24.04 容器；Linux 包可原生运行）：
+  - 下载两包并 `sha256sum -c SHA256SUMS` → 两个包均 OK；
+  - Linux 包 `--version` → `Lws 0.5.0 (5ae59c2d989d)`；用发布 Linux 包运行
+    `tests/run-tests.sh host` → **569 PASS**；运行
+    `tests/compat-smoke.sh` → **compat smoke: PASS**（含 DnD 落点 0→1087
+    非黑像素）；Android 包由 CI 的 qemu + Android 10 bionic 测试通过；
   - **Linux 发布包 + Adreno 829 + Mesa 27 turnip + `wayland` 脚本**：
     `scripts/gpu-vkmark-test.sh` PASS — `Device Name: Adreno (TM) 829`，
-    `FPS: 13742`，父截图 `unique=1213 nonblack=82175/615600`；
-    精确命令 `WAYLAND_DISPLAY=lws-0 bash ../wayland vkmark`：Adreno 829，
-    `[vertex] device-local=true FPS: 5366`、`device-local=false FPS: 1664`、
-    Score 3515（`--run-forever` 时 8k–11k FPS），`Ctrl+End` 概览/`Enter` 恢复
-    正常；
-  - **Linux 发布包**重跑 `scripts/gpu-nested-test.sh`：PASS（visible
-    unique=69525、nonblack=152474/480000；overview unique=1390）；
-  - 发布正文与 `CHANGELOG.md` 已更新为 v0.4.1 的 GPU/create_immed 修复说明和
-    上述 SHA。
+    `[vertex] FPS: 9760`，父截图 `unique=1182 nonblack=82834/615600`；
+    `scripts/gpu-nested-test.sh` PASS — visible `unique=66887
+    nonblack=142486/480000`，overview `unique=1348`；`Ctrl+End` 概览/`Enter`
+    恢复与 v0.4.1 相同；
+  - 发布正文与 `CHANGELOG.md` 已更新为 v0.5.0 的桌面协议补全说明和上述 SHA。
+- 历史发布 v0.4.1：[release](https://github.com/KDJCPM/Lws/releases/tag/v0.4.1)，
+  tag 运行 [52064339492](https://github.com/KDJCPM/Lws/actions/runs/52064339492)
+  （`b40f63e9d966`）；Linux 8,413,948 字节 SHA
+  `ee2c0a4d970a685d7ad161a03828f72ce3ebc6ab77aadf707f69f1b9d2cb2504`，Android
+  8,401,449 字节 SHA
+  `16909aed68b01c6441777434ed99984f4d77460c33db397c78031169e8c099ba`。v0.4.1 的
+  GPU/create_immed 修复与 Adreno 验证数据保留在本页“真实 Adreno 829 GPU 验证”
+  一节。
