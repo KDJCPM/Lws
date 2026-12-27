@@ -492,35 +492,52 @@ DRM backend 未改动；v0.4.1 CI 会重新运行该 job。
 
 ## 发布
 
-- Release：[v0.5.0](https://github.com/KDJCPM/Lws/releases/tag/v0.5.0)
+- Release：[v0.6.0](https://github.com/KDJCPM/Lws/releases/tag/v0.6.0)
+- 分支：`legacy` = `44fc2c5`（v0.5.0 状态，保留）；`main` = v0.6.0 改造。
+- Main 全绿：运行 [52098095190](https://github.com/KDJCPM/Lws/actions/runs/52098095190)
+  （提交 `19cabde9baa2`）：build-android、build-linux、drm-smoke、test 全部成功；
+  test job 的 dmabuf feedback 步骤实跑通过（headless 软件 feedback/导入 + headless
+  A→B 父链 + weston GL 硬件 feedback，`dmabuf feedback smoke: PASS`）。
 - Tag 运行：
-  [52072397787](https://github.com/KDJCPM/Lws/actions/runs/52072397787)
-  （提交 `5ae59c2d989d`）：build-android、build-linux、drm-smoke、test、
-  release 全部成功；4×569 检查、协议冒烟、桌面兼容冒烟、DRM VM 均通过。
+  [52098689905](https://github.com/KDJCPM/Lws/actions/runs/52098689905)
+  （提交 `19cabde9baa2`）：build-android、build-linux、drm-smoke、test、
+  release 全部成功；4×569 检查、协议冒烟（25 interfaces）、桌面兼容冒烟、
+  dmabuf feedback 冒烟、DRM VM 均通过。
 - Assets（均从 Release 下载并用 `sha256sum -c` 校验通过）：
-  - `lws-v0.5.0-linux-arm64.tar.gz` — 8,425,695 字节，SHA-256
-    `744ce23b43118a0a50ccf955c9829107b2479f23ce05d518e78574ac266ac190`
-  - `lws-v0.5.0-android10-arm64.tar.gz` — 8,412,667 字节，SHA-256
-    `2e8f8cf5c53e3858cc4ac444e91ffacf76de634c3d616807a9f03d5b5e4819a0`
+  - `lws-v0.6.0-linux-arm64.tar.gz` — 8,432,920 字节，SHA-256
+    `193213015ffda3e2d9ae895721df524243b611277689f0add7795e6c10271ad4`
+  - `lws-v0.6.0-android10-arm64.tar.gz` — 8,419,570 字节，SHA-256
+    `7fbf23486edaaba0df7b048c4c08f63dc9e4a95b2f67648af710ebddd4c98de5`
   - `SHA256SUMS`、`CHANGELOG.md`
 - 发布资产本地复核（aarch64 Ubuntu 24.04 容器；Linux 包可原生运行）：
   - 下载两包并 `sha256sum -c SHA256SUMS` → 两个包均 OK；
-  - Linux 包 `--version` → `Lws 0.5.0 (5ae59c2d989d)`；用发布 Linux 包运行
-    `tests/run-tests.sh host` → **569 PASS**；运行
-    `tests/compat-smoke.sh` → **compat smoke: PASS**（含 DnD 落点 0→1087
-    非黑像素）；Android 包由 CI 的 qemu + Android 10 bionic 测试通过；
+  - Linux 包 `--version` → `Lws 0.6.0 (19cabde9baa2)`；用发布 Linux 包运行
+    `tests/run-tests.sh host` → **569 PASS**；`tests/dmabuf-feedback-smoke.sh`
+    → **PASS**（headless 软件 feedback + 四色象限 + release、headless A→B
+    父链、嵌套硬件 38 formats/1 tranche）；`tests/compat-smoke.sh` → **PASS**；
+    Android 包由 CI 的 qemu + Android 10 bionic 测试通过；
   - **Linux 发布包 + Adreno 829 + Mesa 27 turnip + `wayland` 脚本**：
     `scripts/gpu-vkmark-test.sh` PASS — `Device Name: Adreno (TM) 829`，
-    `[vertex] FPS: 9760`，父截图 `unique=1182 nonblack=82834/615600`；
-    `scripts/gpu-nested-test.sh` PASS — visible `unique=66887
-    nonblack=142486/480000`，overview `unique=1348`；`Ctrl+End` 概览/`Enter`
-    恢复与 v0.4.1 相同；
-  - 发布正文与 `CHANGELOG.md` 已更新为 v0.5.0 的桌面协议补全说明和上述 SHA。
-- 历史发布 v0.4.1：[release](https://github.com/KDJCPM/Lws/releases/tag/v0.4.1)，
-  tag 运行 [52064339492](https://github.com/KDJCPM/Lws/actions/runs/52064339492)
-  （`b40f63e9d966`）；Linux 8,413,948 字节 SHA
-  `ee2c0a4d970a685d7ad161a03828f72ce3ebc6ab77aadf707f69f1b9d2cb2504`，Android
-  8,401,449 字节 SHA
-  `16909aed68b01c6441777434ed99984f4d77460c33db397c78031169e8c099ba`。v0.4.1 的
-  GPU/create_immed 修复与 Adreno 验证数据保留在本页“真实 Adreno 829 GPU 验证”
-  一节。
+    `[vertex] FPS: 11519`，父截图 `unique=902 nonblack=48322/615600`；
+    `scripts/gpu-chain-test.sh` PASS — `weston → Lws A → Lws B → vkmark`，
+    Adreno 829，`FPS: 8292`，A 概览隐藏/恢复、客户端存活；父截图 visible
+    `unique=1172 nonblack=95875/615600`、overview `unique=1209`、restored
+    `unique=1172 nonblack=71908/615600`；
+  - 发布正文与 `CHANGELOG.md` 已更新为 v0.6.0 的 dmabuf v4/feedback/父容器说明、
+    迁移（`legacy` 分支）和上述 SHA。
+- 历史发布：
+  - v0.5.0：[release](https://github.com/KDJCPM/Lws/releases/tag/v0.5.0)，
+    tag 运行 [52072397787](https://github.com/KDJCPM/Lws/actions/runs/52072397787)
+    （`5ae59c2d989d`）；Linux 8,425,695 字节 SHA
+    `744ce23b43118a0a50ccf955c9829107b2479f23ce05d518e78574ac266ac190`，
+    Android 8,412,667 字节 SHA
+    `2e8f8cf5c53e3858cc4ac444e91ffacf76de634c3d616807a9f03d5b5e4819a0`；
+    `legacy` 分支当前指向同一 v0.5.0 提交 `44fc2c5`。
+  - v0.4.1：[release](https://github.com/KDJCPM/Lws/releases/tag/v0.4.1)，
+    tag 运行 [52064339492](https://github.com/KDJCPM/Lws/actions/runs/52064339492)
+    （`b40f63e9d966`）；Linux 8,413,948 字节 SHA
+    `ee2c0a4d970a685d7ad161a03828f72ce3ebc6ab77aadf707f69f1b9d2cb2504`，Android
+    8,401,449 字节 SHA
+    `16909aed68b01c6441777434ed99984f4d77460c33db397c78031169e8c099ba`。v0.4.1 的
+    GPU/create_immed 修复与 Adreno 验证数据保留在本页“真实 Adreno 829 GPU 验证”
+    一节。
