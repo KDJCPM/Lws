@@ -87,8 +87,15 @@ Vulkan Wayland WSI 对硬件设备（`wsi_device->sw == false`）使用
 |---|---|---|---|
 | host headless | `output/host/lws/bin/lws` | x86-64 主机 | **569 checks PASS** |
 | host nested | `output/host/lws/bin/lws --backend=wayland` | 父 `weston --backend=headless`（1080×570），CI 为 pixman；本地另跑过 `--renderer=gl`（dmabuf 父） | **569 checks PASS** |
-| Android 10 ARM64 包 | 解压的 `lws/bin/lws` | `qemu-aarch64-static -L` + Android 10 bionic sysroot | *(见 CI 运行)* |
-| Linux ARM64 包 | 解压的 `lws/bin/lws` | `qemu-aarch64-static -L /usr/aarch64-linux-gnu` | *(见 CI 运行)* |
+| Android 10 ARM64 包 | 解压的 `lws/bin/lws` | `qemu-aarch64-static -L` + Android 10 bionic sysroot | **569 checks PASS** |
+| Linux ARM64 包 | 解压的 `lws/bin/lws` | `qemu-aarch64-static -L /usr/aarch64-linux-gnu` | **569 checks PASS** |
+
+CI 最近一次全绿：**v0.4.0 tag 运行
+[52057307595](https://github.com/KDJCPM/Lws/actions/runs/52057307595)**（提交
+`4e770f1f4fcc`）：build-android、build-linux、drm-smoke、test、release 全部
+成功；test job 日志中 `ALL TESTS PASSED (569 checks)` 出现 4 次，协议冒烟
+`protocol smoke: PASS`，Android/Linux 包测试均通过。分支运行
+[52056853253](https://github.com/KDJCPM/Lws/actions/runs/52056853253) 同样全绿。
 
 本地（aarch64 Ubuntu 24.04 容器）实跑：
 
@@ -216,9 +223,18 @@ vkmark 硬件分数**。已做的验证是：
 ## DRM/KMS 真实内核路径（CI）
 
 `drm-smoke` job 在 QEMU `virtio-gpu-pci` VM 的真实 `/dev/dri/card0` 上运行 host
-构建：atomic modeset、dumb buffer、page flip、截图、`LWS_EXIT=0`。v0.3.0 的
-CI/本地证据保留在 git 历史；v0.4.0 的 DRM 代码未改动（仅 compositor 生命周期
-增加了 dmabuf/extra 清理），本轮 CI 重新运行该 job。结果见文末 CI 运行。
+构建：atomic modeset、dumb buffer、page flip、截图、`LWS_EXIT=0`。v0.4.0 tag
+运行（[52057307595](https://github.com/KDJCPM/Lws/actions/runs/52057307595)）
+日志：
+
+```
+lws: drm: initial modeset on /dev/dri/card0 via atomic KMS (connector Virtual-1, crtc 36)
+lws: drm: page flip complete: buffer 1 is scanning out
+LWS_EXIT=0
+DRM VM test: PASS (atomic/legacy modeset + page flip + screenshot + clean exit)
+```
+
+DRM backend 本身未改动；compositor 仅新增 dmabuf/extra 生命周期的清理。
 
 ## 本地测试环境说明与诚实边界
 
@@ -249,8 +265,23 @@ CI/本地证据保留在 git 历史；v0.4.0 的 DRM 代码未改动（仅 compo
 ## 发布
 
 - Release：[v0.4.0](https://github.com/KDJCPM/Lws/releases/tag/v0.4.0)
-- Tag 运行：*(发布后填入)*
-- Assets（发布后校验 SHA）：
-  - `lws-v0.4.0-linux-arm64.tar.gz`
-  - `lws-v0.4.0-android10-arm64.tar.gz`
+- Tag 运行：
+  [52057307595](https://github.com/KDJCPM/Lws/actions/runs/52057307595)
+  （提交 `4e770f1f4fcc`）：build-android、build-linux、drm-smoke、test、
+  release 全部成功；4×569 检查、协议冒烟、DRM VM 均通过。
+- Assets（均从 Release 下载并用 `sha256sum -c` 校验通过）：
+  - `lws-v0.4.0-linux-arm64.tar.gz` — 8,414,018 字节，SHA-256
+    `dd143ba725901e26f76dc234eba0525d172e50f1c66edf0702bffde2ccbb4dbb`
+  - `lws-v0.4.0-android10-arm64.tar.gz` — 8,401,582 字节，SHA-256
+    `6adab609aafc5b43b56df8a1de4dd8e9554bd8e062bd045bef61905b16be2c11`
   - `SHA256SUMS`、`CHANGELOG.md`
+- 发布资产本地复核：
+  - Linux 包 `--version` → `Lws 0.4.0 (4e770f1f4fcc)`；Android 包在
+    qemu + Android 10 bionic 下 → `Lws 0.4.0 (4e770f1f4fcc)`；
+  - Linux 包原生 headless 截图、Android 包 qemu headless 截图正常；
+  - 用 **Linux 发布包**重跑 `scripts/gpu-nested-test.sh`：PASS（父截图 visible
+    unique=65728、nonblack=117086/480000；overview unique=1091）；
+  - 用 **Linux 发布包**重跑 `tests/protocol-smoke.sh`：PASS（17 globals、
+    single-pixel+subsurface/viewporter 精确像素、weston 客户端、presentation
+    feedback）；`tests/test-protocols` 链接 host 版客户端、连接发布包 Lws。
+  - 发布正文与 `CHANGELOG.md` 已更新为 v0.4.0 的 GPU/协议说明和上述 SHA。
