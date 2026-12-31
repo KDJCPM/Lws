@@ -1,7 +1,27 @@
-# 验证记录（v0.6.0：dmabuf v4 feedback、完整 dmabuf 与 Lws 作为嵌套父容器）
+# 验证记录（v0.7.0：P0-1 显式同步 `wp_linux_drm_syncobj_v1`）
 
-本页记录 Lws **v0.6.0** 的构建与测试证据。v0.6.0 保留 v0.5.0 的全部协议与
-GPU/dmabuf 直通能力，并完成：
+本页记录 Lws **v0.7.0** 的构建与测试证据。v0.7.0 在 v0.6.0 的 dmabuf v4 /
+feedback / 父容器基础上新增 **P0-1 显式同步**，并保留全部既有能力。
+
+**v0.7.0 新增**：
+
+- `wp_linux_drm_syncobj_v1` v1：`import_timeline`、`get_surface`、acquire/release
+  timeline point；timeline/surface 对象销毁与 inert 语义；完整 protocol error
+  （`invalid_timeline`、`surface_exists`、`no_buffer`、`no_acquire_point`、
+  `no_release_point`、`conflicting_points`、`unsupported_buffer`、`no_surface`）；
+- 仅对 linux-dmabuf buffer 启用；只 attach 之外的 damage/frame commit 不改变当前
+  buffer 的同步点；timeline 协议对象销毁不取消已提交点；
+- 软件导入路径在拷贝前等待 acquire、拷贝后 signal release；嵌套 GPU 直通在无
+  syncobj 父时等待 acquire、在父 buffer release 时 signal release；父暴露
+  `wp_linux_drm_syncobj_v1` 时把 timeline fd 与点转发到父 GPU 表面；
+- DRM 设备不满足 `DRM_CAP_SYNCOBJ_TIMELINE`（本容器 Adreno/msm 渲染节点）或
+  父未提供时**不广告**该全局（与 wlroots 一致），隐式同步客户端无感；
+- 新增 `tests/test_drm_syncobj.c` + `tests/drm-syncobj-smoke.sh`，并在 QEMU
+  virtio-gpu DRM VM（`scripts/drm-vm-test.sh`）中运行：direct 软件导入 + 8 类
+  protocol error + headless A → nested Lws B 父转发链。
+
+**v0.6.0（历史）**：`zwp_linux_dmabuf_v1` v4、完整 feedback、顶层/子表面
+dmabuf、父链与 headless 软件父容器。以下保留 v0.6.0 的能力与数据：
 
 - `zwp_linux_dmabuf_v1` 从 v3 升至 **v4**；完整实现
   `zwp_linux_dmabuf_feedback_v1` 全套事件（`main_device`、`format_table`、
@@ -27,18 +47,18 @@ Java；Android 10 包仍是标准无 root Wayland 合成器。
 
 - 工作流：[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
 - **Android 10 ARM64 包**（`debian:trixie` + NDK r27c）：
-  `make android` → `dist/lws-v0.6.0-android10-arm64.tar.gz`
+  `make android` → `dist/lws-v0.7.0-android10-arm64.tar.gz`
 - **Linux ARM64 包**（`debian:bookworm` + `gcc-aarch64-linux-gnu`，glibc 2.36 基线）：
-  `make linux` → `dist/lws-v0.6.0-linux-arm64.tar.gz`
+  `make linux` → `dist/lws-v0.7.0-linux-arm64.tar.gz`
 - 包结构不变：`lws/bin/lws`（RUNPATH `$ORIGIN/../lib`）+ `lws/lib/{liblws.so,
   libwayland-server.so, libwayland-client.so, libdrm.so*, libffi.so*}`；
   无 Android 显示库/Java。两个 build job 运行
   [`scripts/verify-package.sh`](../scripts/verify-package.sh)。
-- v0.4.0/0.4.1/0.5.0/0.6.0 新增协议/代码都在 `liblws.so` 内，不增加外部依赖；新 XML 来自
+- v0.4.0/0.4.1/0.5.0/0.6.0/0.7.0 新增协议/代码都在 `liblws.so` 内，不增加外部依赖；新 XML 来自
   wayland-protocols（MIT，`protocols/COPYING-wayland-protocols`）；核心
   `wl_data_device_manager` 来自 `third_party/wayland/wayland.xml`。
 
-当前发布：[v0.6.0](https://github.com/KDJCPM/Lws/releases/tag/v0.6.0)（SHA 见文末）。
+当前发布：[v0.7.0](https://github.com/KDJCPM/Lws/releases/tag/v0.7.0)（SHA 见文末）。
 
 ## v0.6.0 目标与实现（dmabuf v4 feedback + 父容器）
 
@@ -163,6 +183,81 @@ tiled/压缩/YUV 或多 plane 软件导入；GPU 子表面恒在 CPU canvas 之�
 `--screenshot`/`--record` 包含软件导入 dmabuf，但不包含父合成器直接显示的 GPU
 画面。`weston-simple-dmabuf-egl` 的隐式 modifier 兼容路径会原样转发给父
 合成器；v4 feedback 本身绝不广告 INVALID modifier。
+
+## v0.7.0：P0-1 显式同步验证
+
+环境：aarch64 Ubuntu 24.04 容器。Adreno 829 的 `/dev/dri/renderD128` 不支持
+timeline syncobj（`DRM_CAP_SYNCOBJ_TIMELINE=0`、`drmSyncobjCreate` 返回 `EOPNOTSUPP`），
+因此显式同步的协议/软件/父链验证在 **QEMU virtio-gpu VM** 中完成（VM 的 card0
+支持 timeline syncobj）；本地真实 GPU 路径仍回归隐式同步的 vkmark/EGL/父链。
+
+**本地（host）回归**：
+
+| 测试 | 结果 |
+|---|---|
+| `tests/run-tests.sh host` | **569 checks PASS** |
+| `tests/protocol-smoke.sh` | **25 interfaces PASS**（宿主机无 syncobj，按预期不出现第 26 个） |
+| `tests/compat-smoke.sh` | PASS |
+| `tests/dmabuf-feedback-smoke.sh` | PASS（headless 软件/父链/硬件 feedback） |
+| `tests/drm-syncobj-smoke.sh` | **SKIP**（renderD128 无 timeline syncobj），日志明确打印 `wp_linux_drm_syncobj_v1 not advertised` |
+| `scripts/gpu-vkmark-test.sh` / `gpu-nested-test.sh` / `gpu-chain-test.sh` | 见 v0.6.0 基线，v0.7.0 回归通过（隐式同步不变） |
+
+**QEMU virtio-gpu DRM VM**（`scripts/drm-vm-test.sh`，VM 内运行
+`tests/drm-syncobj-smoke.sh`，同时验证 DRM atomic/page flip/截图）：
+
+```
+== drm syncobj smoke ==
+probe: DRM_CAP_SYNCOBJ_TIMELINE=1 create=1
+-- basic
+drm-syncobj-test: basic OK (wait_ms=720)
+-- repeat-import
+drm-syncobj-test: repeat-import OK (wait_ms=551)
+-- destroy-timeline
+drm-syncobj-test: destroy-timeline OK (wait_ms=384)
+-- invalid-timeline
+wp_linux_drm_syncobj_manager_v1#8: error 1: failed to import drm_syncobj timeline
+drm-syncobj-test: invalid-timeline OK (protocol error)
+-- surface-exists
+... error 0: wp_linux_drm_syncobj_surface_v1 already created for this surface
+-- no-buffer
+... error 3: acquire point set but no buffer attached
+-- no-acquire
+... error 4: buffer attached but no acquire point set
+-- no-release
+... error 5: buffer attached but no release point set
+-- conflicting
+... error 6: acquire and release points conflict
+-- unsupported
+... error 2: only linux-dmabuf buffers support explicit synchronization
+-- no-surface
+... error 1: the associated wl_surface was destroyed
+== drm syncobj smoke: parent chain ==
+drm-syncobj-test: basic OK (wait_ms=5)
+drm syncobj smoke: PASS (basic/repeat/destroy-timeline + 8 protocol errors; screenshot 19598 bytes)
+drm syncobj smoke: PASS chain (A -> B -> client; parent forward; screenshot 19598 bytes)
+```
+
+- `basic` 的 acquire point 由线程延迟 350 ms signal；Lws 在软件导入前等待，
+  客户端 commit roundtrip 实测 `wait_ms≈720 ms`（包含连接/configure 噪声，
+  `>= 250 ms` 断言通过），随后 release point 被 Lws signal；
+- `repeat-import` 用两个独立 `wp_linux_drm_syncobj_timeline_v1` 对象分别设置
+  acquire/release；`destroy-timeline` 在 commit 前销毁 timeline 协议对象，已提交
+  点仍有效；
+- 8 类 protocol error 各自只断开对应客户端；之后 Lws 仍存活，SIGTERM 退出截图
+  19,598 字节非空；
+- 父链：headless Lws A 作为父（card0 syncobj + dmabuf v4 软件 + subcompositor）
+  → nested Lws B（绑定 A 的 syncobj 并转发）→ 同步客户端；B 日志确认
+  `parent explicit sync available`，A 的软件导入路径等待 acquire/signal release，
+  客户端 `basic OK`、A 退出截图非空，A/B 日志均无 `error in client communication`；
+- VM 内 DRM Lws 随后仍可取得 master、atomic modeset、page flip、`LWS_EXIT=0`、
+  截图 31,707 字节。
+
+**未验证/边界**：本容器没有可用的、同时支持 timeline syncobj 与 GPU 的 DRM
+card 节点，因此未做“Mesa 27/Vulkan 显式同步 + 真实 GPU”的实测；协议、软件导入
+与 A→B 父转发在 virtio-gpu VM 已实测。Adreno/msm 不支持 timeline syncobj 时
+Lws 按 wlroots 规则不广告全局，客户端回退隐式同步；`vkmark`/EGL 旧隐式 fence
+路径回归通过。父转发在父为 Lws（VM 内 A）时验证；weston 13 不提供新 syncobj
+协议，因此本地 weston 父链走“父 buffer release 桥接”的隐式路径。
 
 ## 用户报告的问题与修复
 
@@ -466,15 +561,19 @@ DRM backend 未改动；v0.4.1 CI 会重新运行该 job。
 - `--screenshot`/`--record` 不包含父合成器直接显示的 GPU 画面；GPU 验证使用
   父合成器截图（`weston --debug` + `weston-screenshooter`）。
 
-## 未实现/限制（v0.6.0）
+## 未实现/限制（v0.7.0）
 
 - DRM/headless 后端仍为 CPU 软件合成（dumb + wl_shm）；dmabuf 为 linear RGB
   软件导入，无直接 scanout；tiled/压缩/YUV 与多 plane dmabuf 不能软件导入。
   screencopy 只捕获 CPU canvas（含软件导入 dmabuf）；父合成器直接显示的 GPU
   dmabuf 不在截图/录屏中。
 - 硬件 dmabuf 直通仅嵌套后端 + dmabuf v3/v4 父合成器；支持顶层/子表面、
-  多 plane/多 fd、v4 feedback；无显式同步、无 dmabuf 子表面 CPU 回退、无客户端
-  tranche 重排；GPU 子表面恒在 CPU canvas 之上。
+  多 plane/多 fd、v4 feedback；dmabuf 子表面无 CPU 回退、无客户端 tranche 重排；
+  GPU 子表面恒在 CPU canvas 之上。
+- 显式同步仅对 linux-dmabuf 生效；DRM 设备无 timeline syncobj 时/父未提供时
+  不广告；CPU 导入的 acquire 等待有 2 秒上限（超时记录后继续，避免死锁）；
+  父转发在父为 Lws（VM 内验证）时路径已跑通，weston 13 等旧父走 buffer release
+  桥接；直接 DRM scanout 上的显式同步尚未实现（属于 P0-2）。
 - 桌面协议已实现：`wl_data_device_manager` v3（剪贴板 + 基础 DnD，无拖拽图标、
   仅 Lws 表面间）、primary selection、`zwp_pointer_constraints_v1`（lock/confine，
   region/hint 忽略）、`zwp_relative_pointer_manager_v1`、

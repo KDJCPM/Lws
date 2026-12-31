@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
 # Boot a tiny Linux VM with QEMU's virtio-gpu and run an Lws package against
 # /dev/dri/card0, exercising the real DRM/KMS backend (atomic modeset, dumb
 # buffers, page flip, screenshot, clean teardown).
@@ -30,12 +31,22 @@ MODDIR=/lib/modules/$KVER
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/lws-drmvm.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 ROOT=$WORK/root
-mkdir -p "$ROOT"/{bin,proc,sys,dev,modules,tmp,lws,etc} "$ROOT/modules"
+mkdir -p "$ROOT"/{bin,proc,sys,dev,modules,tmp,lws,etc,tests} "$ROOT/modules"
 cp /bin/busybox "$ROOT/bin/busybox"
-for a in sh mount insmod ls cat echo sleep poweroff dmesg mkdir; do
+for a in sh mount insmod ls cat echo sleep poweroff dmesg mkdir grep rm chmod \
+         kill wc basename dirname head tail; do
   ln -sf busybox "$ROOT/bin/$a"
 done
 cp -a "$PKG"/. "$ROOT/lws/"
+# Explicit-sync smoke test (optional: only when the host build has the test
+# client and the VM's DRM device supports timeline syncobj).
+SYNC_SMOKE=""
+if [ -x "$ROOT_DIR/output/host/test-drm-syncobj" ] &&
+   [ -f "$ROOT_DIR/tests/drm-syncobj-smoke.sh" ]; then
+  cp "$ROOT_DIR/output/host/test-drm-syncobj" "$ROOT/test-drm-syncobj"
+  cp "$ROOT_DIR/tests/drm-syncobj-smoke.sh" "$ROOT/tests/drm-syncobj-smoke.sh"
+  SYNC_SMOKE=1
+fi
 
 if [ "$ARCH" = x86_64 ]; then
   mkdir -p "$ROOT/lib64" "$ROOT/lib/x86_64-linux-gnu"
@@ -93,6 +104,14 @@ cat > "$ROOT/init" <<EOF
 ${INSMOD_LINES}/bin/busybox sleep 1
 echo "=== DRM VM: /dev/dri ==="
 /bin/busybox ls -l /dev/dri
+${SYNC_SMOKE:+echo "=== DRM VM: syncobj smoke ==="
+export LD_LIBRARY_PATH=/lws/lib
+/bin/sh /tests/drm-syncobj-smoke.sh /lws/bin/lws /test-drm-syncobj /dev/dri/card0 /tmp/sync >/tmp/sync-smoke.log 2>&1
+SYNC_EXIT=\$?
+unset LD_LIBRARY_PATH
+echo "SYNC_EXIT=\$SYNC_EXIT"
+/bin/busybox cat /tmp/sync-smoke.log
+}
 echo "=== DRM VM: lws ==="
 /lws/bin/lws --drm-device /dev/dri/card0 --drm-mode 1024x768 --exit-after 4 --runtime-dir /tmp/lws-0 --socket wayland-0 --screenshot /tmp/drm.png -v
 echo "LWS_EXIT=\$?"
@@ -125,4 +144,14 @@ fi
 if ! grep -q '/tmp/drm.png' "$LOG"; then
   echo "DRM VM test: screenshot file was not written" >&2; exit 1
 fi
-echo "DRM VM test: PASS (atomic/legacy modeset + page flip + screenshot + clean exit)"
+if [ -n "$SYNC_SMOKE" ]; then
+  if ! grep -q 'SYNC_EXIT=0' "$LOG"; then
+    echo "DRM VM test: explicit-sync smoke test failed" >&2
+    grep -A30 'syncobj smoke' "$LOG" || true
+    exit 1
+  fi
+  grep -q 'drm syncobj smoke: PASS' "$LOG" || {
+    echo "DRM VM test: explicit-sync smoke did not report PASS" >&2; exit 1;
+  }
+fi
+echo "DRM VM test: PASS (atomic/legacy modeset + page flip + screenshot + clean exit${SYNC_SMOKE:+ + syncobj smoke})"

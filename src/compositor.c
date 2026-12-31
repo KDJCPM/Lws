@@ -6,6 +6,7 @@
 #include "backend.h"
 #include "dmabuf.h"
 #include "extra_protocols.h"
+#include "syncobj.h"
 
 #include <limits.h>
 #include <signal.h>
@@ -514,6 +515,7 @@ static void lws_destroy_common(struct lws *lws, bool destroy_seat) {
   struct lws_surface *s, *sn;
   wl_list_for_each_safe(s, sn, &lws->surfaces, link) {
     wl_list_remove(&s->link);
+    lws_syncobj_surface_destroyed(s);
     free(s->image);
     free(s);
   }
@@ -531,6 +533,7 @@ static void lws_destroy_common(struct lws *lws, bool destroy_seat) {
   }
 
   lws_dmabuf_destroy(lws);
+  lws_syncobj_destroy(lws);
   lws_extra_protocols_destroy(lws);
   lws_data_device_destroy(lws);
   lws_pointer_ext_destroy(lws);
@@ -665,6 +668,7 @@ struct lws *lws_create(const struct lws_config *config,
   lws_viewporter_init(lws);
   lws_extra_protocols_init(lws);
   lws_dmabuf_init(lws);
+  lws_syncobj_init(lws);
   lws_data_device_init(lws);
   lws_pointer_ext_init(lws);
   lws_screencopy_init(lws);

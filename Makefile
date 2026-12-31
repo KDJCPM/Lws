@@ -79,6 +79,7 @@ CORE_SRCS := \
 	src/drm.c \
 	src/wayland_backend.c \
 	src/dmabuf.c \
+	src/syncobj.c \
 	src/extra_protocols.c \
 	src/subcompositor.c \
 	src/viewporter.c \
@@ -93,6 +94,7 @@ PROTO_SERVER_HEADS := \
 	$(GEN)/xdg-toplevel-icon-v1-server-protocol.h \
 	$(GEN)/xdg-decoration-unstable-v1-server-protocol.h \
 	$(GEN)/linux-dmabuf-v1-server-protocol.h \
+	$(GEN)/linux-drm-syncobj-v1-server-protocol.h \
 	$(GEN)/viewporter-server-protocol.h \
 	$(GEN)/presentation-time-server-protocol.h \
 	$(GEN)/fractional-scale-v1-server-protocol.h \
@@ -112,6 +114,7 @@ PROTO_CLIENT_HEADS := \
 	$(GEN)/wayland-client-protocol.h \
 	$(GEN_CLIENT)/xdg-shell-client-protocol.h \
 	$(GEN_CLIENT)/linux-dmabuf-v1-client-protocol.h \
+	$(GEN_CLIENT)/linux-drm-syncobj-v1-client-protocol.h \
 	$(GEN_CLIENT)/viewporter-client-protocol.h \
 	$(GEN_CLIENT)/single-pixel-buffer-v1-client-protocol.h \
 	$(GEN_CLIENT)/content-type-v1-client-protocol.h \
@@ -177,6 +180,10 @@ $(GEN)/xdg-decoration-unstable-v1-protocol.c: protocols/xdg-decoration-unstable-
 $(GEN)/linux-dmabuf-v1-server-protocol.h: protocols/linux-dmabuf-v1.xml | $(GEN)
 	$(WAYLAND_SCANNER) server-header $< $@
 $(GEN)/linux-dmabuf-v1-protocol.c: protocols/linux-dmabuf-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN)/linux-drm-syncobj-v1-server-protocol.h: protocols/linux-drm-syncobj-v1.xml | $(GEN)
+	$(WAYLAND_SCANNER) server-header $< $@
+$(GEN)/linux-drm-syncobj-v1-protocol.c: protocols/linux-drm-syncobj-v1.xml | $(GEN)
 	$(WAYLAND_SCANNER) private-code $< $@
 $(GEN)/viewporter-server-protocol.h: protocols/viewporter.xml | $(GEN)
 	$(WAYLAND_SCANNER) server-header $< $@
@@ -250,6 +257,10 @@ $(GEN_CLIENT)/xdg-toplevel-icon-v1-client-protocol.c: protocols/xdg-toplevel-ico
 $(GEN_CLIENT)/linux-dmabuf-v1-client-protocol.h: protocols/linux-dmabuf-v1.xml | $(GEN_CLIENT)
 	$(WAYLAND_SCANNER) client-header $< $@
 $(GEN_CLIENT)/linux-dmabuf-v1-client-protocol.c: protocols/linux-dmabuf-v1.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN_CLIENT)/linux-drm-syncobj-v1-client-protocol.h: protocols/linux-drm-syncobj-v1.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) client-header $< $@
+$(GEN_CLIENT)/linux-drm-syncobj-v1-client-protocol.c: protocols/linux-drm-syncobj-v1.xml | $(GEN_CLIENT)
 	$(WAYLAND_SCANNER) private-code $< $@
 $(GEN_CLIENT)/viewporter-client-protocol.h: protocols/viewporter.xml | $(GEN_CLIENT)
 	$(WAYLAND_SCANNER) client-header $< $@
@@ -431,6 +442,7 @@ $(BUILD)/$(1)/lib/liblws.so: \
 		$(BUILD)/$(1)/gen/xdg-toplevel-icon-v1-protocol.o \
 		$(BUILD)/$(1)/gen/xdg-decoration-unstable-v1-protocol.o \
 		$(BUILD)/$(1)/gen/linux-dmabuf-v1-protocol.o \
+		$(BUILD)/$(1)/gen/linux-drm-syncobj-v1-protocol.o \
 		$(BUILD)/$(1)/gen/viewporter-protocol.o \
 		$(BUILD)/$(1)/gen/presentation-time-protocol.o \
 		$(BUILD)/$(1)/gen/fractional-scale-v1-protocol.o \
@@ -455,6 +467,7 @@ $(BUILD)/$(1)/lib/liblws.so: \
 		$(BUILD)/$(1)/gen/xdg-toplevel-icon-v1-protocol.o \
 		$(BUILD)/$(1)/gen/xdg-decoration-unstable-v1-protocol.o \
 		$(BUILD)/$(1)/gen/linux-dmabuf-v1-protocol.o \
+		$(BUILD)/$(1)/gen/linux-drm-syncobj-v1-protocol.o \
 		$(BUILD)/$(1)/gen/viewporter-protocol.o \
 		$(BUILD)/$(1)/gen/presentation-time-protocol.o \
 		$(BUILD)/$(1)/gen/fractional-scale-v1-protocol.o \
@@ -620,8 +633,27 @@ $(OUT)/host/test-dmabuf-sw: tests/test_dmabuf_sw.c \
 		-L$(BUILD)/host/lib -Wl,-rpath,$(abspath $(BUILD)/host/lib) \
 		-lwayland-client $(LIBS_COMMON) -o $@
 
-host: $(OUT)/host/lws/.stamp $(OUT)/host/test-window $(OUT)/host/test-protocols $(OUT)/host/test-dmabuf-feedback $(OUT)/host/test-dmabuf-sw
-test-client: $(OUT)/host/test-window $(OUT)/host/test-protocols $(OUT)/host/test-dmabuf-feedback $(OUT)/host/test-dmabuf-sw
+$(OUT)/host/test-drm-syncobj: tests/test_drm_syncobj.c \
+		$(GEN_CLIENT)/xdg-shell-client-protocol.h \
+		$(GEN_CLIENT)/xdg-shell-client-protocol.c \
+		$(GEN_CLIENT)/linux-dmabuf-v1-client-protocol.h \
+		$(GEN_CLIENT)/linux-dmabuf-v1-client-protocol.c \
+		$(GEN_CLIENT)/linux-drm-syncobj-v1-client-protocol.h \
+		$(GEN_CLIENT)/linux-drm-syncobj-v1-client-protocol.c \
+		| $(OUT) $(BUILD)/host/lib/libwayland-client.so
+	@mkdir -p $(dir $@)
+	$(HOST_CC) -O2 -g -D_GNU_SOURCE -Wall -Wextra -Wno-unused-parameter \
+		-I$(GEN) -I$(GEN_CLIENT) -Ithird_party/wayland \
+		-Ithird_party/libdrm -Ithird_party/libdrm/include/drm \
+		tests/test_drm_syncobj.c \
+		$(GEN_CLIENT)/xdg-shell-client-protocol.c \
+		$(GEN_CLIENT)/linux-dmabuf-v1-client-protocol.c \
+		$(GEN_CLIENT)/linux-drm-syncobj-v1-client-protocol.c \
+		-L$(BUILD)/host/lib -Wl,-rpath,$(abspath $(BUILD)/host/lib) \
+		-lwayland-client -ldrm $(LIBS_COMMON) -o $@
+
+host: $(OUT)/host/lws/.stamp $(OUT)/host/test-window $(OUT)/host/test-protocols $(OUT)/host/test-dmabuf-feedback $(OUT)/host/test-dmabuf-sw $(OUT)/host/test-drm-syncobj
+test-client: $(OUT)/host/test-window $(OUT)/host/test-protocols $(OUT)/host/test-dmabuf-feedback $(OUT)/host/test-dmabuf-sw $(OUT)/host/test-drm-syncobj
 
 check: host
 	tests/run-tests.sh host $(OUT)/host/lws/bin/lws

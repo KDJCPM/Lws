@@ -241,7 +241,7 @@ jobs:
     - name: Build host package
       run: make -j"$(nproc)" host
 
-    - name: Boot Linux VM (virtio-gpu) and run Lws DRM/KMS backend
+    - name: "Boot Linux VM (virtio-gpu): DRM/KMS backend, direct scanout fallback and explicit-sync smoke"
       run: scripts/drm-vm-test.sh output/host/lws /tmp/lws-drm-vm.log
 
     - name: Upload DRM VM log
