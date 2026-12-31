@@ -63,6 +63,7 @@ root check, and no stopping of SurfaceFlinger or Android services.
 | DRM/KMS output + page flip | `src/drm.c` |
 | Nested Wayland output + input forwarding + parent v4 feedback + multi-surface GPU dmabuf pass-through | `src/wayland_backend.c` |
 | `zwp_linux_dmabuf_v1` v4 + `zwp_linux_dmabuf_feedback_v1` server, valid-modifier snapshots, multi-plane ownership, software RGB import | `src/dmabuf.c`, `src/dmabuf.h`, `src/surface.c` |
+| `wp_linux_drm_syncobj_v1` explicit sync server, timeline wait/signal, parent forwarding bridge | `src/syncobj.c`, `src/syncobj.h`, `src/wayland_backend.c` |
 | `wl_subcompositor` and subsurface tree | `src/subcompositor.c` |
 | `wp_viewporter` crop/scale | `src/viewporter.c` |
 | presentation, fractional-scale, cursor-shape, single-pixel, content-type, tearing-control, xdg-output, xdg-activation | `src/extra_protocols.c`, `src/extra_protocols.h` |
@@ -71,7 +72,7 @@ root check, and no stopping of SurfaceFlinger or Android services.
 | `wlr-screencopy` | `src/screencopy.c` |
 | Seat, keyboard/pointer/touch, keymap, focus | `src/seat.c` |
 | Recent-tasks UI, renderer, fonts, cursor | `src/overview.c`, `src/render.c`, `src/text.c` |
-| Wayland test clients, protocol/compat/dmabuf smoke, GPU/chain smoke and integration tests | `tests/test_window.c`, `tests/test_protocols.c`, `tests/test_dmabuf_feedback.c`, `tests/test_dmabuf_sw.c`, `tests/protocol-smoke.sh`, `tests/compat-smoke.sh`, `tests/dmabuf-feedback-smoke.sh`, `tests/suite.py`, `tests/run-tests.sh`, `scripts/gpu-nested-test.sh`, `scripts/gpu-vkmark-test.sh`, `scripts/gpu-chain-test.sh` |
+| Wayland test clients, protocol/compat/dmabuf smoke, GPU/chain smoke and integration tests | `tests/test_window.c`, `tests/test_protocols.c`, `tests/test_dmabuf_feedback.c`, `tests/test_dmabuf_sw.c`, `tests/test_drm_syncobj.c`, `tests/drm-syncobj-smoke.sh`, `tests/protocol-smoke.sh`, `tests/compat-smoke.sh`, `tests/dmabuf-feedback-smoke.sh`, `tests/suite.py`, `tests/run-tests.sh`, `scripts/gpu-nested-test.sh`, `scripts/gpu-vkmark-test.sh`, `scripts/gpu-chain-test.sh` |
 
 ## Backends and lifecycle
 
@@ -80,7 +81,8 @@ root check, and no stopping of SurfaceFlinger or Android services.
 `attach/detach/present/destroy`, plus optional dmabuf fields
 `dmabuf_supported/dmabuf_formats/dmabuf_format_count/dmabuf_feedback`,
 `sync_dmabufs(views,count)` (reconcile all visible dmabuf surfaces as parent GPU
-subsurfaces) and `dmabuf_surface_gone(surface)`.
+subsurfaces), `dmabuf_surface_gone(surface)` and `syncobj_parent_supported`
+(parent exposes `wp_linux_drm_syncobj_v1`).
 `compositor.c` stores it, calls `attach(backend, lws)` after the
 seat/input/listen sockets exist and before the first frame, and calls `detach()`
 in `lws_destroy_common()` before destroying the event loop. `main.c` calls
@@ -103,7 +105,10 @@ in `lws_destroy_common()` before destroying the event loop. `main.c` calls
   (but non-dmabuf underlay callbacks are still paced from parent frames); when
   the overview is open or the window is hidden, `sync_dmabufs(NULL,0)` detaches
   everything and the CPU canvas is shown. `dmabuf_surface_gone()` drops views
-  before a surface is freed.
+  before a surface is freed. If the parent exposes
+  `wp_linux_drm_syncobj_v1`, the backend forwards explicit-sync points on the
+  parent GPU surface; otherwise it waits the acquire point before import and
+  signals release when the parent releases the buffer.
 - Headless/DRM/software: no `sync_dmabufs`; dmabuf surfaces are imported into
   `surface->image` by `surface_import_dmabuf_software()` (linear RGB only) and
   released immediately; v4 feedback advertises the matching LINEAR pairs.
@@ -125,6 +130,13 @@ Details and ABI/format notes are in [`BACKENDS.md`](BACKENDS.md).
   dmabufs through zero-copy (multi-plane/multi-fd); DRM/headless use a
   linear-RGB software import. `DRM_FORMAT_MOD_INVALID` is accepted from legacy
   clients for compatibility but never advertised.
+- `wp_linux_drm_syncobj_v1` v1: explicit sync for linux-dmabuf buffers. The
+  global is advertised when a local DRM device passes the syncobj timeline
+  probe or the nested parent exposes the protocol. `src/syncobj.c` owns manager/
+  timeline/surface objects and validates pending points at commit; committed
+  points ride on `lws_surface.sync_commit`. Software import waits acquire and
+  signals release; nested pass-through forwards to a capable parent or bridges
+  on parent buffer release. Bounded waits avoid fence deadlocks.
 - `wp_viewporter` v1: source crop + destination scale, applied by the CPU tree
   renderer; parent viewporter scales dmabuf top-levels to the output.
 - `wl_output` v4: geometry, mode (output size), scale 1, done, name/description.
@@ -196,6 +208,10 @@ validates v4 default/surface feedback events and valid modifiers on headless
 software dmabuf, exercises software dmabuf import + release with a screenshot,
 runs a nested Lws B as a parent chain (A headless → B) and, when weston GL
 provides dmabuf, repeats the feedback test on the hardware path.
+`tests/drm-syncobj-smoke.sh` runs inside the QEMU virtio-gpu DRM VM (the host
+Adreno/msm render node lacks timeline syncobj and SKIPs): basic acquire wait +
+release, repeat import, timeline destruction, 8 protocol-error cases and a
+headless Lws A → nested Lws B parent-forwarding chain.
 `scripts/gpu-nested-test.sh` reproduces GPU
 dmabuf pass-through using a parent weston GL renderer and
 `weston-simple-dmabuf-egl` (legacy dmabuf `create` path); it needs a DRM
@@ -237,6 +253,9 @@ single output/window; no rotation, window move/resize; `xdg_popup` stub;
 fixed-size nested window; built-in US keymap and evdev input (no libinput); DRM
 support depends on the kernel/KMS driver (msm dumb/atomic/pageflip is not tested
 on physical Android hardware); no state restoration of another compositor's
-CRTC. Protocols not implemented: IME/text-input, layer-shell, Xwayland,
-foreign-toplevel, data-control, idle-notify, output-management, gamma,
-session-lock, export-dmabuf, tablet-v2, virtual keyboard/pointer.
+CRTC. Explicit sync (`wp_linux_drm_syncobj_v1`) is advertised only when the
+DRM device supports timeline syncobj (or a parent exposes it), supports
+linux-dmabuf only, and has no direct-scanout integration yet. Protocols not
+implemented: IME/text-input, layer-shell, Xwayland, foreign-toplevel,
+data-control, idle-notify, output-management, gamma, session-lock,
+export-dmabuf, tablet-v2, virtual keyboard/pointer.

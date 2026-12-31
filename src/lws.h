@@ -17,7 +17,7 @@
 #include <xdg-shell-server-protocol.h>
 #include <xdg-toplevel-icon-v1-server-protocol.h>
 
-#define LWS_VERSION "0.6.0"
+#define LWS_VERSION "0.7.0"
 #define LWS_MAX_INPUTS 24
 #define LWS_COLS 4
 
@@ -29,6 +29,8 @@ struct lws_icon;
 struct lws_subsurface;
 struct lws_viewport;
 struct lws_dmabuf_buffer;
+struct lws_sync_surface;
+struct lws_sync_commit;
 struct lws_presentation_feedback;
 struct lws_extra_protocols;
 
@@ -175,6 +177,11 @@ struct lws_surface {
    * Owned by the dmabuf module; backend show/hide callbacks consume it. */
   struct lws_dmabuf_buffer *dmabuf;
 
+  /* wp_linux_drm_syncobj_v1 addon and committed sync points (owned by
+   * src/syncobj.c). */
+  struct lws_sync_surface *sync;
+  struct lws_sync_commit *sync_commit;
+
   /* wp_presentation feedback objects waiting for the next presentation. */
   struct wl_list presentation_feedbacks;
 
@@ -304,6 +311,7 @@ struct lws {
   void *data_state;
   void *pointer_ext_state;
   void *screencopy_state;
+  void *syncobj_state;
 
   /* Cached time for the recent-tasks header. */
   char clock_text[16];

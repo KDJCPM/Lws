@@ -1,6 +1,6 @@
 # Standard display backends
 
-Lws v0.6.0 is a standard Wayland compositor. It has no SurfaceFlinger/libgui
+Lws v0.7.0 is a standard Wayland compositor. It has no SurfaceFlinger/libgui
 code, does not require root, and never stops Android services. Display output
 comes from one of three backends selected with `--backend` (or `LWS_BACKEND`).
 On top of the backends Lws exposes a set of standard protocols; in nested mode
@@ -23,6 +23,7 @@ Protocols exposed (everything except the core globals is optional for clients):
 | `wp_viewporter` | 1 | source crop + destination scale for surfaces/subsurfaces (CPU composited) |
 | `zwp_linux_dmabuf_v1` | 4 | v4 feedback; hardware pass-through when nested with a dmabuf-capable parent, otherwise linear-RGB software import |
 | `zwp_linux_dmabuf_feedback_v1` | 4 | default + per-surface feedback: format_table, main_device, tranche_target_device/formats/flags/done, done |
+| `wp_linux_drm_syncobj_v1` | 1 | explicit sync for linux-dmabuf; advertised only when a DRM device supports timeline syncobj or the nested parent exposes it |
 | `wp_presentation` | 1 | `clock_id` (CLOCK_MONOTONIC) + presented/discarded feedback |
 | `wp_fractional_scale_manager_v1` | 1 | sends `preferred_scale` 120 (scale 1.0) |
 | `wp_cursor_shape_manager_v1` | 1 | accepts pointer shapes; software arrow remains |
@@ -320,10 +321,77 @@ single-plane dmabuf into the CPU canvas:
     works through direct and two-level Lws chains;
   - headless `vkmark` via software import (~800 FPS) and headless A → nested B →
     test client (`tests/dmabuf-feedback-smoke.sh`, CI).
-- Not implemented: direct KMS scan-out of dmabufs, explicit sync
-  (`wp_linux_drm_syncobj_v1`), dmabuf compression/tiled software import,
-  multi-plane software import, and arbitrary client-driven tranche reordering
-  (parent feedback is forwarded as-is).
+- Not implemented: direct KMS scan-out of dmabufs, dmabuf compression/tiled
+  software import, multi-plane software import, and arbitrary client-driven
+  tranche reordering (parent feedback is forwarded as-is). Explicit sync is
+  implemented in `src/syncobj.c` (see the next section).
+
+## Explicit synchronization (`wp_linux_drm_syncobj_v1`)
+
+Implemented in `src/syncobj.c`; protocol XML is `protocols/linux-drm-syncobj-v1.xml`
+(v1, staging). The global is advertised only when a local DRM device supports
+`DRM_CAP_SYNCOBJ_TIMELINE` (and a timeline syncobj can actually be created) or
+the nested parent exposes `wp_linux_drm_syncobj_v1`, matching wlroots' rule.
+On the Adreno/msm render node in this container the capability is absent, so the
+global is not advertised and clients keep using implicit synchronization; the
+QEMU virtio-gpu `card0` in the DRM VM supports it and exercises the full path.
+
+Protocol behaviour (`src/syncobj.c`):
+
+- `wp_linux_drm_syncobj_manager_v1`: `destroy`, `get_surface(wl_surface)` and
+  `import_timeline(fd)`. Importing a non-syncobj fd raises
+  `invalid_timeline`; a second `get_surface` on the same surface raises
+  `surface_exists`.
+- `wp_linux_drm_syncobj_timeline_v1`: imported on a local DRM fd with
+  `drmSyncobjFDToHandle`; the original fd is kept for parent forwarding.
+  Destroying the protocol object does **not** unset timeline points: pending
+  and committed points hold references until they are signalled or the surface
+  is destroyed.
+- `wp_linux_drm_syncobj_surface_v1`: `set_acquire_point` / `set_release_point`
+  and `destroy`. Pending points are validated at `wl_surface.commit()` against
+  the attached buffer in protocol order: `no_buffer`, `no_acquire_point`,
+  `no_release_point`, `conflicting_points` (same timeline,
+  acquire >= release), `unsupported_buffer` (only linux-dmabuf buffers are
+  supported; shm/single-pixel with points are rejected). `no_surface` is raised
+  if points are set after the wl_surface was destroyed (the object stays inert
+  until the client destroys it).
+- Points only replace state on commits that attach a buffer (or attach(NULL));
+  damage/frame-callback commits keep the current buffer's points. Destroying
+  the sync surface object discards pending points but keeps committed ones.
+  Surface destruction discards pending points, drops the surface's reference to
+  the committed state and signals an unused release point.
+- Timeline wait: `drmSyncobjTimelineWait` with `WAIT_FOR_SUBMIT`, an absolute
+  `CLOCK_MONOTONIC` deadline and `EINVAL`/`ETIMEDOUT` retries (some drivers,
+  including virtio-gpu without a GPU fence, only wait for the next timeline
+  point). Acquire waits are bounded (2 s in the compositor); a timed-out fence
+  is logged and processing continues rather than deadlocking the event loop.
+- Release points are signalled after software import, when the parent releases
+  an imported buffer, or when a replaced/destroyed surface drops the last
+  reference to an unused commit. Signalling is idempotent.
+
+Paths:
+
+- **Software/CPU import** (DRM/headless/non-dmabuf parent): acquire wait before
+  `mmap`/copy, release signal immediately after the copy.
+- **Nested GPU pass-through, no syncobj-capable parent** (weston 13 in this
+  environment): wait acquire before importing the dmabuf into the parent; sign
+  release when the parent releases the imported wl_buffer; also as a fallback
+  when a view is removed. This is the "bridge on parent buffer release" path.
+- **Nested GPU pass-through with a syncobj-capable parent** (e.g. Lws A as
+  parent, or a future labwc/wlroots parent): the nested backend creates a
+  `wp_linux_drm_syncobj_surface_v1` for its parent GPU surface, imports the
+  client's timeline fds into the parent manager and sets the same
+  acquire/release points before committing the parent surface; the parent owns
+  wait/signal. Lws still signs release as a backup at parent buffer release and
+  at teardown.
+
+Verification: `tests/drm-syncobj-smoke.sh` + `tests/test_drm_syncobj.c` run in
+the QEMU virtio-gpu DRM VM (`scripts/drm-vm-test.sh`): direct software-import
+basic (350 ms delayed acquire, release observed), repeat-import, timeline
+destroyed before commit, 8 protocol-error modes, plus headless Lws A → nested
+Lws B → sync client parent forwarding. The host/Adreno environment SKIPs with
+an explicit "DRM syncobj timeline unavailable" log because the msm render node
+lacks the capability.
 
 ## Headless backend
 
@@ -447,9 +515,11 @@ bin/lws
 - **GPU/dmabuf scope**: hardware pass-through needs the nested backend and a
   parent with dmabuf v3/v4 + subcompositor; top-level and subsurface dmabufs,
   multi-plane/multi-fd and v4 feedback are supported. DRM/headless expose only
-  the linear-RGB software import path. No direct scan-out, no explicit sync,
-  no tiled/compressed/YUV software import; CPU screenshots exclude
-  parent-displayed GPU content.
+  the linear-RGB software import path. Explicit sync (`wp_linux_drm_syncobj_v1`)
+  requires a DRM device with timeline syncobj support (or a parent exposing the
+  protocol); it is not advertised on devices without it, and is supported only
+  for linux-dmabuf buffers. No direct scan-out, no tiled/compressed/YUV software
+  import; CPU screenshots exclude parent-displayed GPU content.
 - **DRM driver differences**: dumb buffers, atomic KMS and page flip support
   varies on Android msm/vendor kernels. Lws uses standard libdrm APIs and logs
   each step; unsupported dumb buffers or atomic are reported (legacy fallback

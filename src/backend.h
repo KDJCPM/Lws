@@ -96,6 +96,10 @@ struct lws_backend {
    * the backend can drop any GPU view still holding that surface pointer. */
   void (*dmabuf_surface_gone)(struct lws_backend *backend,
                              struct lws_surface *surface);
+  /* True when the parent compositor exposes wp_linux_drm_syncobj_v1, so the
+   * nested backend can forward explicit-sync timeline points instead of
+   * bridging them locally on the parent buffer release. */
+  bool syncobj_parent_supported;
 };
 
 /* Backend open functions fill a caller-owned struct lws_backend. They never

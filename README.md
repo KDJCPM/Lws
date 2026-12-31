@@ -23,15 +23,21 @@ Lws **不要求 root**，不会停止 SurfaceFlinger/composer，也不依赖 And
 
 仓库：<https://github.com/KDJCPM/Lws>  
 作者：<https://github.com/KDJCPM>  
-发布：[v0.6.0](https://github.com/KDJCPM/Lws/releases/tag/v0.6.0) · CI：[Actions](https://github.com/KDJCPM/Lws/actions)
+发布：[v0.7.0](https://github.com/KDJCPM/Lws/releases/tag/v0.7.0) · CI：[Actions](https://github.com/KDJCPM/Lws/actions)
 
-> **v0.6.0**：`zwp_linux_dmabuf_v1` 升至 **v4**，完整实现
-> `zwp_linux_dmabuf_feedback_v1`（default + per-surface feedback、format table、
-> main/target device、tranches、flags；只广告有效显式 modifier）；dmabuf 支持
-> 顶层/子表面、多 plane/多 fd、legacy 隐式 modifier 兼容；无 GPU 父合成器时对
-> linear RGB dmabuf 做 CPU 导入，使 Lws 无论 DRM/headless 还是嵌套模式都能作为
-> 嵌套合成器的**父容器**，并在 `weston → Lws A → Lws B → vkmark` 链路中继续
-> 使用 Adreno 829 硬件渲染（父链截图见下文）。
+> **v0.7.0 — P0-1 显式同步**：新增 `wp_linux_drm_syncobj_v1`（v1）：
+> `import_timeline`、`get_surface`、acquire/release timeline point；支持
+> dmabuf 上的 wait/signal、timeline/surface 销毁与 inert 语义、完整 protocol
+> error 校验；无 GPU 父合成器时在 CPU/软件导入路径上桥接（有界等待，避免
+> fence 死锁），父合成器支持时转发同步点到父 GPU 表面，否则在父 buffer
+> release 上桥接。显式同步仅在 DRM 设备支持 `DRM_CAP_SYNCOBJ_TIMELINE`（或
+> 父合成器提供该协议）时广告，与 wlroots 一致；Adreno/msm 渲染节点不支持时
+> 自动退回隐式同步。QEMU virtio-gpu VM 中新增 `tests/drm-syncobj-smoke.sh`
+> （含 A→B 父链转发与 8 类 protocol error），并纳入 CI 的 DRM VM job。
+>
+> **v0.6.0**：`zwp_linux_dmabuf_v1` **v4** + `zwp_linux_dmabuf_feedback_v1`
+> 完整 feedback；dmabuf 顶层/子表面、多 plane/多 fd、父链
+> `weston → Lws A → Lws B → vkmark` 与 headless 软件父容器。
 
 ![最近任务界面](docs/screenshot.png)
 
@@ -127,6 +133,10 @@ Lws **不要求 root**，不会停止 SurfaceFlinger/composer，也不依赖 And
   - `zwp_linux_dmabuf_v1` **v4** + `zwp_linux_dmabuf_feedback_v1`（default 与
     per-surface feedback；format table、main/target device、tranches、flags；
     仅广告有效显式 modifier；嵌套 GPU 直通与无 GPU 时的 linear RGB 软件导入）；
+  - `wp_linux_drm_syncobj_v1` v1（显式同步：import_timeline、get_surface、
+    acquire/release point；软件/CPU 路径有界等待并 signal release；嵌套父支持
+    时转发同步点，否则在父 buffer release 上桥接；DRM 设备不支持 timeline
+    syncobj 时不广告）；
   - `wp_viewporter`（`set_source` 裁剪、`set_destination` 缩放，子表面/父表面均支持）；
   - `wp_presentation`（clock id + presented/discarded feedback）；
   - `wp_fractional_scale_manager_v1`（preferred_scale 120）；
@@ -142,9 +152,9 @@ Lws **不要求 root**，不会停止 SurfaceFlinger/composer，也不依赖 And
     聚焦客户端，不再打开最近任务）与 `zwp_idle_inhibit_manager_v1`；
   - `zwlr_screencopy_manager_v1` v3（`grim` 等；按需合成 CPU canvas，支持
     region/copy_with_damage；不包含父合成器直接显示的 GPU 子表面）。
-  可用 `wayland-info` 查看完整列表（当前 **25 个 interface**，含
-  `zwp_linux_dmabuf_v1` v4 + feedback；嵌套 GPU 直通时反馈来自父合成器，无 GPU
-  父合成器时为 linear RGB 软件导入反馈）。
+  可用 `wayland-info` 查看完整列表（当前 **25 个 interface**，另在 DRM 设备
+  支持 `DRM_CAP_SYNCOBJ_TIMELINE` 或父合成器提供时增加
+  `wp_linux_drm_syncobj_v1`，共 26 个；含 `zwp_linux_dmabuf_v1` v4 + feedback）。
 - **全屏、无装饰窗口模型**：每个 `xdg_toplevel` 铺满整个 output；无标题栏、
   无桌面任务栏；新窗口最小化旧窗口。
 - **最近任务**：`Ctrl+End` 立即进入，无动画；4 列网格、圆形图标、标题、右上角
@@ -203,7 +213,7 @@ bin/lws
 
 ```sh
 # 解压 Linux ARM64 或 Android 10 ARM64 包
-tar -xzf lws-v0.6.0-linux-arm64.tar.gz
+tar -xzf lws-v0.7.0-linux-arm64.tar.gz
 
 # 方式一：环境变量（类似 WLR_BACKENDS=wayland）
 LWS_BACKEND=wayland ./lws/bin/lws
@@ -219,7 +229,7 @@ LWS_BACKEND=wayland ./lws/bin/lws
 `wayland-0` 冲突）：
 
 ```
-Lws 0.6.0 wayland 1080x570
+Lws 0.7.0 wayland 1080x570
 Wayland socket: /run/user/1000/lws-0
 ```
 
@@ -408,9 +418,9 @@ v0.2.0 通过 `libgui.so` 的私有 ABI 在 SurfaceFlinger 里创建 root layer�
 （`make check` 跑 569 项套件）：
 
 - **Android 10 ARM64**（`debian:trixie` + Android NDK r27c）：
-  `make android` → `dist/lws-v0.6.0-android10-arm64.tar.gz`；
+  `make android` → `dist/lws-v0.7.0-android10-arm64.tar.gz`；
 - **Linux ARM64**（`debian:bookworm` + `gcc-aarch64-linux-gnu`，glibc 2.36 基线）：
-  `make linux` → `dist/lws-v0.6.0-linux-arm64.tar.gz`；
+  `make linux` → `dist/lws-v0.7.0-linux-arm64.tar.gz`；
 - **Host x86-64**（测试用）：`make host` → `output/host/lws/`；
 - 两个包都走 `scripts/verify-package.sh`：AArch64 ELF、RUNPATH
   `$ORIGIN/../lib`、非系统 `NEEDED` 全部在 `lib/`、包内无 Java/Android 显示库。
@@ -473,6 +483,14 @@ CI 测试 job 对同一份代码跑四遍完整套件（每次 **569 项检查**
 
 另有 **DRM/KMS VM 冒烟**（QEMU virtio-gpu）和本地可复现的 **GPU 嵌套直通测试**：
 
+- DRM VM（`scripts/drm-vm-test.sh`）除 atomic modeset/page flip/截图外，还运行
+  `tests/drm-syncobj-smoke.sh`：在支持 timeline syncobj 的 virtio-gpu card0 上
+  验证 `wp_linux_drm_syncobj_v1`（basic acquire wait/release、重复 import、
+  timeline 销毁后点仍有效、8 类 protocol error），并运行 headless A → nested
+  Lws B → 同步客户端父链（父转发同步点）。无 syncobj 的宿主/设备自动 SKIP。
+
+- `tests/drm-syncobj-smoke.sh`：`wp_linux_drm_syncobj_v1` 显式同步（QEMU
+  virtio-gpu VM 内运行；Adreno/msm 渲染节点无 timeline syncobj 时 SKIP）；
 - `scripts/gpu-nested-test.sh`：父 weston GL + `weston-simple-dmabuf-egl` + 父
   截图对比可见/概览（dmabuf 传统 `create` 路径）；
 - `scripts/gpu-vkmark-test.sh`：通过 `LWS_WAYLAND_WRAPPER`（如 `../wayland`）
@@ -503,10 +521,17 @@ Wayland、GPU/dmabuf 直通、协议和后端依赖链的设计见
   - 若某个 dmabuf 子表面覆盖整个 output，Lws 可跳过被完全遮挡的 CPU underlay；
     CPU 内容绘制在 GPU 子表面**之上**的任意叠放顺序不支持（GPU 子表面始终位于
     Lws CPU canvas 之上）。
-  - 未实现：直接 DRM scanout、显式同步（`wp_linux_drm_syncobj_v1`）、
-    `wp_linux_dmabuf_feedback_v1` 的客户端自定义 tranche 重排（仅转发父反馈）、
-    dmabuf 子表面的 CPU 合成回退。`--screenshot`/`--record` 不包含父合成器直接
-    显示的 GPU 内容；headless 软件导入的 dmabuf 属于 CPU canvas，会被截图。
+  - 未实现：直接 DRM scanout、`wp_linux_dmabuf_feedback_v1` 的客户端自定义
+    tranche 重排（仅转发父反馈）、dmabuf 子表面的 CPU 合成回退。`--screenshot`
+    /`--record` 不包含父合成器直接显示的 GPU 内容；headless 软件导入的 dmabuf
+    属于 CPU canvas，会被截图。
+  - 显式同步边界：`wp_linux_drm_syncobj_v1` 仅对 linux-dmabuf buffer 生效
+    （shm 附加同步点返回 `unsupported_buffer`，符合协议）；DRM 设备无 timeline
+    syncobj 支持时（容器内 Adreno/msm 渲染节点即如此）全局不广告，客户端使用
+    隐式同步；无 GPU 父合成器的 CPU 导入会等待 acquire point（2 秒有界，超时
+    记录日志后继续以免死锁）并在拷贝完成后 signal release；父合成器不支持
+    syncobj 时在父 buffer release 上 signal release，支持时转发 timeline fd
+    与点。QEMU virtio-gpu VM 已验证 direct 与 A→B 父链转发。
 - **DRM 私有硬件差异**：Android 手机的 KMS 驱动（如 msm）对 dumb buffer / atomic
   / page flip 的支持因内核/厂商而异；Lws 使用标准 libdrm 接口，并在失败时打印
   具体步骤。真机接管前建议先用 `--no-output` 验证 Lws，再在 Linux VM 或已交接

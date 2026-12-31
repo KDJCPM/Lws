@@ -6,6 +6,7 @@
 #include "backend.h"
 #include "dmabuf.h"
 #include "extra_protocols.h"
+#include "syncobj.h"
 
 #include <drm_fourcc.h>
 #include <stdlib.h>
@@ -466,6 +467,12 @@ void lws_surface_commit(struct lws_surface *surface) {
     return;
   struct lws *lws = surface->lws;
 
+  /* Validate pending explicit-sync points against the pending buffer and
+   * record the committed sync state. On a protocol error the commit is
+   * rejected (the client connection will be closed). */
+  if (!lws_syncobj_commit(surface))
+    return;
+
   /* Frame callbacks requested before this commit become eligible on it. */
   struct callback_wrap *wrap;
   wl_list_for_each(wrap, &surface->callbacks, cb.link) wrap->committed = true;
@@ -501,12 +508,23 @@ void lws_surface_commit(struct lws_surface *surface) {
         lws_surface_clear_image(surface);
       } else {
         /* No dmabuf-capable parent: import linear RGB into the CPU canvas and
-         * release the client buffer immediately after the copy. */
+         * release the client buffer immediately after the copy. Explicit sync
+         * points are bridged on the CPU: wait acquire before reading, signal
+         * release after the copy (bounded so a broken fence cannot wedge the
+         * event loop). */
+        struct lws_sync_commit *sc =
+            lws_syncobj_surface_commit_ref(surface);
+        if (sc)
+          (void)lws_sync_commit_wait_acquire(sc, 2000000000LL);
         lws_dmabuf_surface_clear(surface);
         lws_surface_clear_image(surface);
         (void)surface_import_dmabuf_software(surface, dmabuf);
         lws_dmabuf_surface_set(surface, dmabuf);
         lws_dmabuf_surface_clear(surface);
+        if (sc) {
+          (void)lws_sync_commit_signal_release(sc);
+          lws_sync_commit_unref(sc);
+        }
       }
       surface->has_content = true;
     } else {
@@ -572,6 +590,7 @@ void lws_surface_destroy(struct lws_surface *surface) {
     lws_seat_surface_gone(lws, surface);
 
   pending_guard_remove_for_surface(surface);
+  lws_syncobj_surface_destroyed(surface);
   lws_dmabuf_surface_destroyed(surface);
   if (lws && lws->backend && lws->backend->dmabuf_surface_gone)
     lws->backend->dmabuf_surface_gone(lws->backend, surface);

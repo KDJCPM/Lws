@@ -10,6 +10,7 @@
 
 #include "dmabuf.h"
 #include "lws.h"
+#include "syncobj.h"
 
 #include <drm_fourcc.h>
 #include <errno.h>
@@ -28,6 +29,7 @@
 #include <wayland-client-core.h>
 #include <wayland-client.h>
 #include <linux-dmabuf-v1-client-protocol.h>
+#include <linux-drm-syncobj-v1-client-protocol.h>
 #include <viewporter-client-protocol.h>
 #include <xdg-shell-client-protocol.h>
 
@@ -51,6 +53,7 @@ struct gpu_import {
   struct gpu_view *view;
   struct lws_dmabuf_buffer *dmabuf;
   struct wl_buffer *buffer;
+  struct lws_sync_commit *sync; /* explicit sync points for this import */
   struct wl_list link;
 };
 
@@ -64,6 +67,11 @@ struct gpu_view {
   struct wp_viewport *viewport;
   struct gpu_import *import;
   struct wl_callback *frame_cb;
+  /* Parent explicit sync: wp_linux_drm_syncobj_surface_v1 for this parent GPU
+   * surface and the latest imported timeline proxies. */
+  struct wp_linux_drm_syncobj_surface_v1 *sync_surface;
+  struct wp_linux_drm_syncobj_timeline_v1 *sync_acquire;
+  struct wp_linux_drm_syncobj_timeline_v1 *sync_release;
   struct wl_list link;
   int x, y;
   int width, height;
@@ -122,6 +130,7 @@ struct nested_state {
   struct zwp_linux_dmabuf_v1 *parent_dmabuf;
   uint32_t parent_dmabuf_version;
   struct wp_viewporter *parent_viewporter;
+  struct wp_linux_drm_syncobj_manager_v1 *parent_syncobj;
   struct wl_list gpu_views;
   struct wl_list gpu_imports;
   struct wl_list parent_feedbacks;
@@ -1194,6 +1203,10 @@ static void gpu_import_release(void *data, struct wl_buffer *buffer) {
   imp->link.prev = NULL;
   if (imp->dmabuf)
     lws_dmabuf_parent_released(imp->dmabuf);
+  if (imp->sync) {
+    (void)lws_sync_commit_signal_release(imp->sync);
+    lws_sync_commit_unref(imp->sync);
+  }
   if (buffer)
     wl_buffer_destroy(buffer);
   free(imp);
@@ -1292,6 +1305,18 @@ static void gpu_view_destroy(struct nested_state *st, struct gpu_view *v) {
     wp_viewport_destroy(v->viewport);
     v->viewport = NULL;
   }
+  if (v->sync_surface) {
+    wp_linux_drm_syncobj_surface_v1_destroy(v->sync_surface);
+    v->sync_surface = NULL;
+  }
+  if (v->sync_acquire) {
+    wp_linux_drm_syncobj_timeline_v1_destroy(v->sync_acquire);
+    v->sync_acquire = NULL;
+  }
+  if (v->sync_release) {
+    wp_linux_drm_syncobj_timeline_v1_destroy(v->sync_release);
+    v->sync_release = NULL;
+  }
   if (v->subsurface) {
     wl_subsurface_destroy(v->subsurface);
     v->subsurface = NULL;
@@ -1309,26 +1334,42 @@ static void gpu_view_destroy(struct nested_state *st, struct gpu_view *v) {
   free(v);
 }
 
+static void gpu_import_sync_discard(struct lws_sync_commit *sync) {
+  if (!sync)
+    return;
+  (void)lws_sync_commit_signal_release(sync);
+  lws_sync_commit_unref(sync);
+}
+
+/* Takes ownership of `sync` (may be NULL). */
 static bool gpu_view_import(struct nested_state *st, struct gpu_view *v,
-                            struct lws_dmabuf_buffer *buffer) {
-  if (!st || !v || !buffer || !st->parent_dmabuf)
+                            struct lws_dmabuf_buffer *buffer,
+                            struct lws_sync_commit *sync) {
+  if (!st || !v || !buffer || !st->parent_dmabuf) {
+    gpu_import_sync_discard(sync);
     return false;
+  }
   if (v->import) {
     v->import->view = NULL;
     v->import = NULL;
     wl_surface_attach(v->wl_surface, NULL, 0, 0);
   }
-  if (buffer->nplanes <= 0 || buffer->nplanes > 4)
+  if (buffer->nplanes <= 0 || buffer->nplanes > 4) {
+    gpu_import_sync_discard(sync);
     return false;
+  }
   struct zwp_linux_buffer_params_v1 *params =
       zwp_linux_dmabuf_v1_create_params(st->parent_dmabuf);
-  if (!params)
+  if (!params) {
+    gpu_import_sync_discard(sync);
     return false;
+  }
   lws_dmabuf_backend_acquired(buffer);
   for (int i = 0; i < buffer->nplanes; i++) {
     if (buffer->fds[i] < 0) {
       zwp_linux_buffer_params_v1_destroy(params);
       lws_dmabuf_parent_released(buffer);
+      gpu_import_sync_discard(sync);
       return false;
     }
     zwp_linux_buffer_params_v1_add(
@@ -1341,6 +1382,7 @@ static bool gpu_view_import(struct nested_state *st, struct gpu_view *v,
   zwp_linux_buffer_params_v1_destroy(params);
   if (!parent_buffer) {
     lws_dmabuf_parent_released(buffer);
+    gpu_import_sync_discard(sync);
     nested_log(st, "parent rejected dmabuf %ux%u format 0x%x modifier 0x%llx",
                buffer->width, buffer->height, buffer->format,
                (unsigned long long)buffer->modifier);
@@ -1350,12 +1392,14 @@ static bool gpu_view_import(struct nested_state *st, struct gpu_view *v,
   if (!imp) {
     lws_dmabuf_parent_released(buffer);
     wl_buffer_destroy(parent_buffer);
+    gpu_import_sync_discard(sync);
     return false;
   }
   imp->state = st;
   imp->view = v;
   imp->dmabuf = buffer;
   imp->buffer = parent_buffer;
+  imp->sync = sync;
   wl_list_insert(&st->gpu_imports, &imp->link);
   wl_buffer_add_listener(parent_buffer, &gpu_release_listener, imp);
   v->import = imp;
@@ -1382,6 +1426,57 @@ static void nested_dmabuf_surface_gone(struct lws_backend *backend,
     gpu_view_destroy(st, v);
   if (wl_display_flush(st->display) < 0 && errno != EAGAIN)
     nested_log(st, "gpu surface-gone flush failed: %s", strerror(errno));
+}
+
+/* Forward a client's acquire/release points to the parent GPU surface when
+ * the parent exposes wp_linux_drm_syncobj_v1. Returns true when the parent owns
+ * wait/signal; false means the caller must bridge locally (wait before import,
+ * signal on parent buffer release). */
+static bool gpu_view_forward_sync(struct nested_state *st, struct gpu_view *v,
+                                  struct lws_sync_commit *sync) {
+  if (!st || !v || !sync || !st->parent_syncobj)
+    return false;
+  if (!lws_sync_commit_has_acquire(sync) ||
+      !lws_sync_commit_has_release(sync))
+    return false;
+  int afd = lws_sync_commit_acquire_fd(sync);
+  int rfd = lws_sync_commit_release_fd(sync);
+  if (afd < 0 || rfd < 0)
+    return false;
+  if (!v->sync_surface) {
+    v->sync_surface = wp_linux_drm_syncobj_manager_v1_get_surface(
+        st->parent_syncobj, v->wl_surface);
+    if (!v->sync_surface)
+      return false;
+  }
+  struct wp_linux_drm_syncobj_timeline_v1 *at =
+      wp_linux_drm_syncobj_manager_v1_import_timeline(st->parent_syncobj, afd);
+  struct wp_linux_drm_syncobj_timeline_v1 *rt =
+      wp_linux_drm_syncobj_manager_v1_import_timeline(st->parent_syncobj, rfd);
+  if (!at || !rt) {
+    if (at)
+      wp_linux_drm_syncobj_timeline_v1_destroy(at);
+    if (rt)
+      wp_linux_drm_syncobj_timeline_v1_destroy(rt);
+    return false;
+  }
+  uint64_t ap = lws_sync_commit_acquire_point(sync);
+  uint64_t rp = lws_sync_commit_release_point(sync);
+  wp_linux_drm_syncobj_surface_v1_set_acquire_point(
+      v->sync_surface, at, (uint32_t)(ap >> 32), (uint32_t)ap);
+  wp_linux_drm_syncobj_surface_v1_set_release_point(
+      v->sync_surface, rt, (uint32_t)(rp >> 32), (uint32_t)rp);
+  /* Points set before the last commit are not affected by destroying the
+   * timeline protocol objects; keep the latest pair until replaced/view
+   * destruction as a belt-and-braces lifetime rule. */
+  if (v->sync_acquire)
+    wp_linux_drm_syncobj_timeline_v1_destroy(v->sync_acquire);
+  if (v->sync_release)
+    wp_linux_drm_syncobj_timeline_v1_destroy(v->sync_release);
+  v->sync_acquire = at;
+  v->sync_release = rt;
+  lws_sync_commit_mark_forwarded(sync);
+  return true;
 }
 
 static bool nested_sync_dmabufs(struct lws_backend *backend,
@@ -1421,15 +1516,26 @@ static bool nested_sync_dmabufs(struct lws_backend *backend,
     v->source_width = in->source_width;
     v->source_height = in->source_height;
 
-    bool new_buffer = !v->import || v->import->dmabuf != in->buffer;
+    struct lws_sync_commit *sync =
+        lws_syncobj_surface_commit_ref(in->surface);
+    bool sync_changed =
+        sync && (!v->import || v->import->sync != sync);
+    bool new_buffer =
+        !v->import || v->import->dmabuf != in->buffer || sync_changed;
     if (new_buffer) {
-      if (!gpu_view_import(st, v, in->buffer)) {
+      if (sync && !gpu_view_forward_sync(st, v, sync))
+        (void)lws_sync_commit_wait_acquire(sync, 2000000000LL);
+      if (!gpu_view_import(st, v, in->buffer, sync)) {
+        sync = NULL; /* consumed even on failure */
         ok = false;
         wl_surface_attach(v->wl_surface, NULL, 0, 0);
         wl_surface_commit(v->wl_surface);
         continue;
       }
+      sync = NULL; /* owned by the import */
     }
+    if (sync)
+      lws_sync_commit_unref(sync);
     if (geom_changed) {
       wl_subsurface_set_position(v->subsurface, in->x, in->y);
       if (v->viewport) {
@@ -1525,6 +1631,17 @@ static void registry_global(void *data, struct wl_registry *registry,
              !st->parent_viewporter) {
     st->parent_viewporter =
         wl_registry_bind(registry, name, &wp_viewporter_interface, 1);
+  } else if (strcmp(interface,
+                    wp_linux_drm_syncobj_manager_v1_interface.name) == 0 &&
+             !st->parent_syncobj) {
+    st->parent_syncobj = wl_registry_bind(
+        registry, name, &wp_linux_drm_syncobj_manager_v1_interface, 1);
+    if (st->parent_syncobj && st->backend) {
+      st->backend->syncobj_parent_supported = true;
+      if (st->verbose)
+        nested_log(st, "parent explicit sync available "
+                       "(wp_linux_drm_syncobj_v1 forwarding enabled)");
+    }
   }
 }
 
@@ -1607,6 +1724,13 @@ static void nested_destroy(struct lws_backend *backend) {
   struct gpu_import *imp, *imp_tmp;
   wl_list_for_each_safe(imp, imp_tmp, &st->gpu_imports, link) {
     wl_list_remove(&imp->link);
+    /* imp->dmabuf may already be freed by lws_dmabuf_destroy(); do not touch
+     * it here (same rule as before explicit sync). */
+    if (imp->sync) {
+      (void)lws_sync_commit_signal_release(imp->sync);
+      lws_sync_commit_unref(imp->sync);
+      imp->sync = NULL;
+    }
     if (imp->buffer)
       wl_buffer_destroy(imp->buffer);
     free(imp);
@@ -1621,6 +1745,10 @@ static void nested_destroy(struct lws_backend *backend) {
   if (st->parent_viewporter) {
     wp_viewporter_destroy(st->parent_viewporter);
     st->parent_viewporter = NULL;
+  }
+  if (st->parent_syncobj) {
+    wp_linux_drm_syncobj_manager_v1_destroy(st->parent_syncobj);
+    st->parent_syncobj = NULL;
   }
   if (st->parent_dmabuf) {
     zwp_linux_dmabuf_v1_destroy(st->parent_dmabuf);
