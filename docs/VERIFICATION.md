@@ -591,7 +591,23 @@ DRM backend 未改动；v0.4.1 CI 会重新运行该 job。
 
 ## 发布
 
-- Release：[v0.6.0](https://github.com/KDJCPM/Lws/releases/tag/v0.6.0)
+- Release：[v0.7.0](https://github.com/KDJCPM/Lws/releases/tag/v0.7.0)
+- PR：[#1](https://github.com/KDJCPM/Lws/pull/1)（`feat/p0-1-syncobj`）；合并提交
+  `271d602c6038`；PR CI 运行
+  [53057717972](https://github.com/KDJCPM/Lws/actions/runs/53057717972) 全绿（含
+  DRM VM 显式同步 smoke）。
+- Tag 运行：
+  [53058146876](https://github.com/KDJCPM/Lws/actions/runs/53058146876)
+  （`271d602c6038`）：build-android、build-linux、drm-smoke、test、release 全部
+  成功；DRM VM 同时通过 atomic/page flip/截图 + `drm syncobj smoke: PASS` +
+  `PASS chain`。
+- Assets（从 Release 下载校验；Linux 包 `--version` = `Lws 0.7.0 (271d602c6038)`）：
+  - `lws-v0.7.0-linux-arm64.tar.gz` — 8,438,803 字节，SHA-256
+    `e5a3b0f9eedd46be25321000b37b8ecb29f40f8259406e7e584884775c728694`
+  - `lws-v0.7.0-android10-arm64.tar.gz` — 8,425,441 字节，SHA-256
+    `8243a639773f5d787681cfa7b0c5db43cf51c232f63aca263d70c004881ad485`
+  - `SHA256SUMS`、`CHANGELOG.md` 已更新为 v0.7.0 的显式同步说明与上述 SHA。
+- v0.6.0 历史发布：[v0.6.0](https://github.com/KDJCPM/Lws/releases/tag/v0.6.0)
 - 分支：`legacy` = `44fc2c5`（v0.5.0 状态，保留）；`main` = v0.6.0 改造。
 - Main 全绿：运行 [52098095190](https://github.com/KDJCPM/Lws/actions/runs/52098095190)
   （提交 `19cabde9baa2`）：build-android、build-linux、drm-smoke、test 全部成功；
