@@ -98,6 +98,10 @@ struct lws_backend {
    * means the compositor must fall back to software import + CPU present. */
   bool (*scanout_dmabufs)(struct lws_backend *backend,
                           const struct lws_dmabuf_view *views, size_t count);
+  /* Optional capture hook: materialize directly scanned content into the CPU
+   * canvas before a screenshot/screencopy frame is composed (DRM direct
+   * scanout only; parent-displayed GPU content remains unavailable). */
+  void (*capture_prepare)(struct lws_backend *backend);
   /* Called when an lws_surface is destroyed, before its memory is freed, so
    * the backend can drop any GPU view still holding that surface pointer. */
   void (*dmabuf_surface_gone)(struct lws_backend *backend,

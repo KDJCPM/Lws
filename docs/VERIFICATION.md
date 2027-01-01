@@ -1,12 +1,25 @@
-# 验证记录（v0.9.0：P1-1 线性 YUV/多平面软件导入，部分完成）
+# 验证记录（v0.10.0：P2-1 DRM 直扫捕获合并，部分完成）
 
-本页记录 Lws **v0.9.0** 的构建与测试证据。v0.9.0 在 v0.8.0 的 DRM 直扫基础上，
-把软件 dmabuf 导入从 4 个线性 RGB 扩展到 **12 个 LINEAR 格式**（4 RGB + YUYV/
-UYVY + NV12/NV21 + YUV420/YVU420/YUV422/YVU422），并新增反馈一致性/截图/protocol
-error 测试。**仍不完整**：P1-1 的 tiled/压缩零拷贝未实现（明确拒绝并记录）；
-P0-2 剩余项与 P1-2/P2 仍未完成（见下）。
+本页记录 Lws **v0.10.0** 的构建与测试证据。v0.10.0 在 v0.9.0 的 YUV 软件导入
+基础上，为 DRM direct scanout 增加捕获合并：`--screenshot`/控制截图/
+`wlr-screencopy` 在合成前把当前直扫 LINEAR dmabuf 物化到表面 image，按最终
+可见像素捕获（CPU UI/光标叠加）。**P2-1 仍不完整**：父链由父合成器直接显示的
+GPU 内容不在 Lws 捕获中；多输出捕获语义未实现（当前单输出）；`--record` 仍只
+录 CPU 帧。**P0-2 剩余项与 P1-2 仍未完成**（见下）。
 
-**v0.9.0 新增**：
+**v0.10.0 新增**：
+
+- `capture_prepare` 后端钩子：`lws_capture_screenshot()` 与 `wlr-screencopy`
+  `copy_frame()` 合成前调用；DRM 后端把 `st->direct` 的 LINEAR dmabuf 通过
+  `lws_surface_capture_direct()` 软件物化到表面 image（不释放直扫 buffer），
+  因此截图/screencopy 与直扫可见画面一致；`--screenshot` 命名/格式不变。
+- `tests/test_dmabuf_direct.c` 新增 `--screencopy`：直扫与回退客户端都请求
+  `wlr-screencopy`，读取四色象限并逐点断言（`SCREENCOPY OK`）；扫描脚本在 VM
+  中同时检查 `direct scanout:`、`SCREENCOPY OK`、回退 release 与截图非空。
+- 保留 v0.9.0 YUV 软件导入、v0.8.0 DRM 直扫/回退、v0.7.0 显式同步、v0.6.0
+  dmabuf v4/feedback/父容器全部能力。
+
+**v0.9.0（历史）**：P1-1 线性 YUV/多平面软件导入（部分完成）。以下保留历史数据：
 
 - 软件导入（`surface_import_dmabuf_software`）：32 位 RGB 单 plane；YUYV/UYVY
   打包 4:2:2 单 plane；NV12/NV21 双平面（每 plane 独立 fd/offset/stride）；
@@ -90,18 +103,18 @@ Java；Android 10 包仍是标准无 root Wayland 合成器。
 
 - 工作流：[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
 - **Android 10 ARM64 包**（`debian:trixie` + NDK r27c）：
-  `make android` → `dist/lws-v0.9.0-android10-arm64.tar.gz`
+  `make android` → `dist/lws-v0.10.0-android10-arm64.tar.gz`
 - **Linux ARM64 包**（`debian:bookworm` + `gcc-aarch64-linux-gnu`，glibc 2.36 基线）：
-  `make linux` → `dist/lws-v0.9.0-linux-arm64.tar.gz`
+  `make linux` → `dist/lws-v0.10.0-linux-arm64.tar.gz`
 - 包结构不变：`lws/bin/lws`（RUNPATH `$ORIGIN/../lib`）+ `lws/lib/{liblws.so,
   libwayland-server.so, libwayland-client.so, libdrm.so*, libffi.so*}`；
   无 Android 显示库/Java。两个 build job 运行
   [`scripts/verify-package.sh`](../scripts/verify-package.sh)。
-- v0.4.0/0.4.1/0.5.0/0.6.0/0.7.0/0.8.0/0.9.0 新增协议/代码都在 `liblws.so` 内，不增加外部依赖；新 XML 来自
+- v0.4.0/0.4.1/0.5.0/0.6.0/0.7.0/0.8.0/0.9.0/0.10.0 新增协议/代码都在 `liblws.so` 内，不增加外部依赖；新 XML 来自
   wayland-protocols（MIT，`protocols/COPYING-wayland-protocols`）；核心
   `wl_data_device_manager` 来自 `third_party/wayland/wayland.xml`。
 
-当前发布：[v0.9.0](https://github.com/KDJCPM/Lws/releases/tag/v0.9.0)（SHA 见文末）。
+当前发布：[v0.10.0](https://github.com/KDJCPM/Lws/releases/tag/v0.10.0)（SHA 见文末）。
 
 ## v0.6.0 目标与实现（dmabuf v4 feedback + 父容器）
 
@@ -226,6 +239,46 @@ tiled/压缩/YUV 或多 plane 软件导入；GPU 子表面恒在 CPU canvas 之�
 `--screenshot`/`--record` 包含软件导入 dmabuf，但不包含父合成器直接显示的 GPU
 画面。`weston-simple-dmabuf-egl` 的隐式 modifier 兼容路径会原样转发给父
 合成器；v4 feedback 本身绝不广告 INVALID modifier。
+
+## v0.10.0：P2-1 DRM 直扫捕获合并验证
+
+**QEMU virtio-gpu VM**（`scripts/drm-vm-test.sh` 中 `tests/drm-scanout-smoke.sh`）：
+
+```
+=== DRM VM: scanout smoke ===
+SCANOUT_EXIT=0
+== drm scanout smoke ==
+-- direct scanout (virtio-gpu dmabuf)
+dmabuf-direct-test: READY mode=virtio-gpu released=0
+-- CPU fallback (memfd dmabuf, KMS cannot import)
+dmabuf-direct-test: READY mode=memfd released=1
+drm scanout smoke: PASS (direct KMS scanout + screencopy merge + CPU fallback; screenshot 31707 bytes)
+```
+
+脚本对直扫与回退两个客户端分别断言：
+- Lws 日志 `direct scanout:`（virtio-gpu XRGB8888 1024x768 dmabuf）与
+  `direct scanout unavailable: cannot import dmabuf`（memfd → CPU 回退）；
+- 直扫客户端 `wlr-screencopy` 读取 1024x768 输出，四色象限（红/绿/蓝/白）逐点
+  正确，日志 `SCREENCOPY OK mode=virtio-gpu`；这证明 `capture_prepare` 把直扫
+  内容合并进了捕获结果（此前该路径会得到空白/CPU 旧画面）；
+- CPU 回退客户端 `SCREENCOPY OK mode=memfd` 且 `released=1`；
+- 回退后 DRM 仍正常 atomic modeset/page flip/退出。
+
+**Host 回归**：569 checks PASS、25 interfaces、compat PASS、dmabuf feedback
+（`table=12`）PASS、YUV smoke PASS；Adreno 829 隐式路径未受捕获改动影响
+（v0.9.0 基线 vkmark 12426 / chain 9010 FPS）。
+
+**P2-1 未完成项（如实记录）**：
+
+- 父链 `weston → Lws A → Lws B → GPU` 中由父合成器直接显示的 GPU 内容仍不在
+  Lws 的截图/screencopy 中；没有可移植的父回读路径（父可能不提供 screencopy，
+  tiled/压缩 dmabuf 也不能软件读取）。
+- 多输出捕获未实现（当前单输出/单 CRTC，不存在按输出或合并语义）。
+- `--record` 仍按 CPU 帧录制，不含 DRM 直扫内容；overview/隐藏后捕获 CPU 合成
+  结果（与可见状态一致，但直扫期间的 record 不合并）。
+- 未在真实独立 GPU 上验证直扫 + 高清视频捕获性能；VM 用 1024x768 四色象限。
+- P0-2 剩余（libinput/libseat、多输出/热插拔、VT switch、硬件光标）与 P1-2
+  任意 z 序仍未完成。
 
 ## v0.9.0：P1-1 YUV/多平面软件导入验证
 
@@ -716,14 +769,15 @@ DRM backend 未改动；v0.4.1 CI 会重新运行该 job。
 - `--screenshot`/`--record` 不包含父合成器直接显示的 GPU 画面；GPU 验证使用
   父合成器截图（`weston --debug` + `weston-screenshooter`）。
 
-## 未实现/限制（v0.9.0）
+## 未实现/限制（v0.10.0）
 
 - DRM/headless 默认 CPU 软件合成（dumb + wl_shm）；dmabuf 软件导入支持线性
   RGB 与线性 YUV（YUYV/UYVY、NV12/NV21、平面 4:2:0/4:2:2，BT.601），多 plane/
   独立 fd 可导入。DRM 后端对单一全屏顶层 LINEAR dmabuf 尝试 KMS direct scanout，
   失败回退 CPU；tiled/压缩/YUV 4:4:4 不支持，创建阶段拒绝/记录日志。screencopy
   只捕获 CPU canvas（含软件导入 dmabuf）；父合成器直接显示与 DRM 直扫的 GPU
-  dmabuf 不在截图/录屏中（P2-1 未实现）。
+  dmabuf 不在截图/录屏中（P2-1 部分：DRM 直扫 LINEAR 捕获已合并；父链 GPU
+  直显、`--record` 直扫帧与多输出捕获未实现）。
 - P0-2 剩余：libinput/libseat、多输出/connector、热插拔、VT switch、硬件光标
   平面、每输出缩放/旋转；无 EGL/GL 合成器，多窗口/遮挡/overview 走 CPU。
 - 硬件 dmabuf 直通仅嵌套后端 + dmabuf v3/v4 父合成器；支持顶层/子表面、

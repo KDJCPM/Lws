@@ -1,6 +1,6 @@
 # Standard display backends
 
-Lws v0.9.0 is a standard Wayland compositor. It has no SurfaceFlinger/libgui
+Lws v0.10.0 is a standard Wayland compositor. It has no SurfaceFlinger/libgui
 code, does not require root, and never stops Android services. Display output
 comes from one of three backends selected with `--backend` (or `LWS_BACKEND`).
 On top of the backends Lws exposes a set of standard protocols; in nested mode
@@ -378,8 +378,13 @@ dmabuf**:
    fallback; multi-plane linear YUV is software-imported by P1-1, tiled/
    compressed formats are rejected with a log.
    The software cursor is not shown while a direct-scanout buffer is scanning
-   out (no hardware cursor plane yet), and CPU `--screenshot`/`--record` do not
-   include the directly scanned buffer (P2-1).
+   out (no hardware cursor plane yet). Capture (`--screenshot`, control
+   `screenshot`, `wlr-screencopy`) calls the backend `capture_prepare` hook,
+   which materializes the active direct LINEAR dmabuf into the top-level
+   surface image without releasing it, so the composed capture matches the
+   visible DRM frame (CPU UI/cursor included). `--record` still captures only
+   CPU frames; parent-displayed nested GPU content remains outside Lws capture
+   (P2-1 partial).
 
 Verified in the QEMU virtio-gpu VM by `tests/drm-scanout-smoke.sh` (run from
 `scripts/drm-vm-test.sh`): a 1024x768 XRGB8888 dmabuf allocated with
@@ -397,8 +402,10 @@ master + existing `/dev/input` evdev/keymap are used instead; no logind/seat
 integration), multi-connector/multi-output, hotplug, VT switch pause/resume,
 hardware cursor plane, per-output rotation/scaling, and direct scanout for
 multi-plane/YUV/tiled buffers (these fall back to CPU software import for
-supported linear RGB/YUV, or are rejected for tiled/compressed). The compositor
-remains a single-output, single-window fullscreen model.
+supported linear RGB/YUV, or are rejected for tiled/compressed). Capture merges
+DRM direct-scanout LINEAR content on demand; parent-displayed GPU capture and
+multi-output capture semantics are not implemented. The compositor remains a
+single-output, single-window fullscreen model.
 
 ## Explicit synchronization (`wp_linux_drm_syncobj_v1`)
 
@@ -595,8 +602,9 @@ bin/lws
   syncobj support (or a parent exposing the protocol); it is not advertised on
   devices without it, and is supported only for linux-dmabuf buffers.
   Tiled/compressed/YUV 4:4:4 software import is not supported (rejected and
-  logged); CPU screenshots exclude parent-displayed and direct-scanned GPU
-  content.
+  logged). CPU screenshots/screencopy merge the DRM direct-scanned LINEAR dmabuf
+  on capture; parent-displayed nested GPU content and `--record` still exclude
+  direct/parent GPU frames.
 - **Standalone DRM gaps**: libinput/libseat, multi-output/multi-connector,
   hotplug, VT switch, hardware cursor plane, per-output transform; direct
   scanout only covers the single fullscreen top-level case.

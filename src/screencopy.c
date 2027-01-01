@@ -1,6 +1,7 @@
 /* wlr-screencopy-unstable-v1: capture the Lws CPU canvas into wl_shm buffers.
  * Copyright (C) 2026 KDJCPM and contributors
  * SPDX-License-Identifier: GPL-3.0-or-later */
+#include "backend.h"
 #include "lws.h"
 
 #include <wlr-screencopy-unstable-v1-server-protocol.h>
@@ -62,8 +63,11 @@ static bool copy_frame(struct screen_frame *f, struct wl_resource *buffer) {
   if (format != WL_SHM_FORMAT_ARGB8888 && format != WL_SHM_FORMAT_XRGB8888)
     return false;
 
-  /* Screencopy captures the Lws CPU canvas (overview/UI/shm clients). A GPU
-   * dmabuf currently shown by the parent compositor is not part of it. */
+  /* A DRM direct-scanout buffer is materialized into the surface image so the
+   * captured frame matches the visible output; parent-displayed GPU content
+   * remains outside the CPU canvas. */
+  if (lws->backend && lws->backend->capture_prepare)
+    lws->backend->capture_prepare(lws->backend);
   const bool old_no_cursor = lws->config.no_cursor;
   if (!f->overlay_cursor)
     lws->config.no_cursor = true;

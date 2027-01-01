@@ -27,6 +27,7 @@
 #include <virtgpu_drm.h>
 #include <xdg-shell-client-protocol.h>
 #include <linux-dmabuf-v1-client-protocol.h>
+#include <wlr-screencopy-unstable-v1-client-protocol.h>
 
 struct state {
   struct wl_display *display;
@@ -34,6 +35,9 @@ struct state {
   struct wl_compositor *compositor;
   struct xdg_wm_base *wm_base;
   struct zwp_linux_dmabuf_v1 *dmabuf;
+  struct wl_output *output;
+  struct wl_shm *shm;
+  struct zwlr_screencopy_manager_v1 *screencopy;
   struct wl_surface *surface;
   struct xdg_surface *xdg_surface;
   struct xdg_toplevel *toplevel;
@@ -47,6 +51,15 @@ struct state {
   int dmabuf_fd;
   void *map;
   size_t map_size;
+
+  /* Screencopy capture. */
+  struct zwlr_screencopy_frame_v1 *sc_frame;
+  struct wl_buffer *sc_buffer;
+  int sc_fd;
+  uint32_t *sc_pixels;
+  int sc_w, sc_h, sc_stride;
+  bool sc_ready, sc_failed;
+  bool want_screencopy;
 };
 
 static void wm_ping(void *data, struct xdg_wm_base *wm, uint32_t serial) {
@@ -83,12 +96,116 @@ static void buffer_release(void *data, struct wl_buffer *b) {
 }
 static const struct wl_buffer_listener buffer_listener = {.release = buffer_release};
 
+static void sc_buffer(void *data, struct zwlr_screencopy_frame_v1 *frame,
+                      uint32_t format, uint32_t width, uint32_t height,
+                      uint32_t stride) {
+  struct state *st = data;
+  st->sc_w = (int)width;
+  st->sc_h = (int)height;
+  st->sc_stride = (int)stride;
+  st->sc_fd = memfd_create("lws-screencopy", MFD_CLOEXEC);
+  if (st->sc_fd < 0 || ftruncate(st->sc_fd, (off_t)stride * height) != 0) {
+    st->sc_failed = true;
+    return;
+  }
+  st->sc_pixels = mmap(NULL, (size_t)stride * height, PROT_READ | PROT_WRITE,
+                       MAP_SHARED, st->sc_fd, 0);
+  if (st->sc_pixels == MAP_FAILED) {
+    st->sc_pixels = NULL;
+    st->sc_failed = true;
+    return;
+  }
+  struct wl_shm_pool *pool =
+      wl_shm_create_pool(st->shm, st->sc_fd, (int32_t)(stride * height));
+  st->sc_buffer = wl_shm_pool_create_buffer(pool, 0, (int32_t)width,
+                                            (int32_t)height, (int32_t)stride,
+                                            format);
+  wl_shm_pool_destroy(pool);
+  zwlr_screencopy_frame_v1_copy(frame, st->sc_buffer);
+}
+static void sc_flags(void *d, struct zwlr_screencopy_frame_v1 *f, uint32_t fl) {
+  (void)d; (void)f; (void)fl;
+}
+static void sc_ready(void *d, struct zwlr_screencopy_frame_v1 *f,
+                     uint32_t sec_hi, uint32_t sec_lo, uint32_t nsec) {
+  (void)f; (void)sec_hi; (void)sec_lo; (void)nsec;
+  ((struct state *)d)->sc_ready = true;
+}
+static void sc_failed(void *d, struct zwlr_screencopy_frame_v1 *f) {
+  (void)f; ((struct state *)d)->sc_failed = true;
+}
+static const struct zwlr_screencopy_frame_v1_listener sc_listener = {
+    .buffer = sc_buffer,
+    .flags = sc_flags,
+    .ready = sc_ready,
+    .failed = sc_failed,
+};
+
+static bool run_screencopy(struct state *st) {
+  if (!st->output || !st->shm || !st->screencopy) {
+    fprintf(stderr, "dmabuf-direct-test: screencopy globals missing\n");
+    return false;
+  }
+  st->sc_ready = st->sc_failed = false;
+  st->sc_frame = zwlr_screencopy_manager_v1_capture_output(st->screencopy, 0,
+                                                          st->output);
+  if (!st->sc_frame)
+    return false;
+  zwlr_screencopy_frame_v1_add_listener(st->sc_frame, &sc_listener, st);
+  for (int i = 0; i < 100 && !st->sc_ready && !st->sc_failed; i++) {
+    if (wl_display_roundtrip(st->display) < 0)
+      return false;
+    usleep(10000);
+  }
+  if (!st->sc_ready || !st->sc_pixels || st->sc_w != st->width ||
+      st->sc_h != st->height) {
+    fprintf(stderr, "dmabuf-direct-test: screencopy failed (ready=%d w=%d h=%d)\n",
+            st->sc_ready, st->sc_w, st->sc_h);
+    return false;
+  }
+  struct {
+    const char *name;
+    int x, y;
+    int r, g, b;
+  } pts[4] = {
+      {"red", st->width / 4, st->height / 4, 255, 0, 0},
+      {"green", st->width * 3 / 4, st->height / 4, 0, 255, 0},
+      {"blue", st->width / 4, st->height * 3 / 4, 0, 0, 255},
+      {"white", st->width * 3 / 4, st->height * 3 / 4, 255, 255, 255},
+  };
+  for (int i = 0; i < 4; i++) {
+    uint32_t p = st->sc_pixels[(size_t)pts[i].y * (size_t)(st->sc_stride / 4) +
+                               (size_t)pts[i].x];
+    int r = (int)((p >> 16) & 0xff), g = (int)((p >> 8) & 0xff),
+        b = (int)(p & 0xff);
+    if (abs(r - pts[i].r) > 40 || abs(g - pts[i].g) > 40 ||
+        abs(b - pts[i].b) > 40) {
+      fprintf(stderr,
+              "dmabuf-direct-test: screencopy pixel %s at (%d,%d) = %d,%d,%d\n",
+              pts[i].name, pts[i].x, pts[i].y, r, g, b);
+      return false;
+    }
+  }
+  printf("dmabuf-direct-test: SCREENCOPY OK mode=%s size=%dx%d\n",
+         st->virtio ? "virtio-gpu" : "memfd", st->sc_w, st->sc_h);
+  fflush(stdout);
+  return true;
+}
+
 static void registry_global(void *data, struct wl_registry *r, uint32_t name,
                             const char *iface, uint32_t version) {
   struct state *st = data;
   if (!strcmp(iface, wl_compositor_interface.name) && !st->compositor)
     st->compositor = wl_registry_bind(r, name, &wl_compositor_interface,
                                       version < 4 ? version : 4);
+  else if (!strcmp(iface, wl_output_interface.name) && !st->output)
+    st->output = wl_registry_bind(r, name, &wl_output_interface, 1);
+  else if (!strcmp(iface, wl_shm_interface.name) && !st->shm)
+    st->shm = wl_registry_bind(r, name, &wl_shm_interface, 1);
+  else if (!strcmp(iface, zwlr_screencopy_manager_v1_interface.name) &&
+           !st->screencopy)
+    st->screencopy = wl_registry_bind(
+        r, name, &zwlr_screencopy_manager_v1_interface, version < 1 ? version : 1);
   else if (!strcmp(iface, xdg_wm_base_interface.name) && !st->wm_base) {
     st->wm_base = wl_registry_bind(r, name, &xdg_wm_base_interface,
                                    version < 3 ? version : 3);
@@ -204,6 +321,8 @@ int main(int argc, char **argv) {
       st.virtio = true;
     else if (!strcmp(argv[i], "--memfd"))
       st.virtio = false;
+    else if (!strcmp(argv[i], "--screencopy"))
+      st.want_screencopy = true;
     else if (!strcmp(argv[i], "--width") && i + 1 < argc)
       st.width = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--height") && i + 1 < argc)
@@ -251,6 +370,8 @@ int main(int argc, char **argv) {
   printf("dmabuf-direct-test: READY mode=%s released=%d\n",
          st.virtio ? "virtio-gpu" : "memfd", st.released);
   fflush(stdout);
+  if (st.want_screencopy && !run_screencopy(&st))
+    return 1;
   sleep(2);
   wl_display_roundtrip(st.display);
   printf("dmabuf-direct-test: OK mode=%s released=%d\n",

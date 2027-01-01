@@ -17,7 +17,7 @@
 #include <xdg-shell-server-protocol.h>
 #include <xdg-toplevel-icon-v1-server-protocol.h>
 
-#define LWS_VERSION "0.9.0"
+#define LWS_VERSION "0.10.0"
 #define LWS_MAX_INPUTS 24
 #define LWS_COLS 4
 
@@ -356,6 +356,9 @@ bool lws_surface_copy_buffer(struct lws_surface *surface,
 /* DRM direct-scanout fallback: software-import the surface's current dmabuf
  * (waiting/signalling explicit-sync points) and release it. */
 bool lws_surface_fallback_software(struct lws_surface *surface);
+/* Materialize the current dmabuf into surface->image without releasing it
+ * (used by capture for DRM direct scanout). */
+bool lws_surface_capture_direct(struct lws_surface *surface);
 void lws_surface_clear_image(struct lws_surface *surface);
 bool lws_surface_visible(const struct lws_surface *surface);
 void lws_surface_set_buffer(struct lws_surface *surface, struct wl_resource *b);

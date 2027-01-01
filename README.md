@@ -23,8 +23,17 @@ Lws **不要求 root**，不会停止 SurfaceFlinger/composer，也不依赖 And
 
 仓库：<https://github.com/KDJCPM/Lws>  
 作者：<https://github.com/KDJCPM>  
-发布：[v0.9.0](https://github.com/KDJCPM/Lws/releases/tag/v0.9.0) · CI：[Actions](https://github.com/KDJCPM/Lws/actions)
+发布：[v0.10.0](https://github.com/KDJCPM/Lws/releases/tag/v0.10.0) · CI：[Actions](https://github.com/KDJCPM/Lws/actions)
 
+> **v0.10.0 — P2-1 DRM 直扫内容捕获合并（部分完成）**：新增捕获准备钩子：
+> `--screenshot`/控制 socket 截图与 `wlr-screencopy` 在合成前把当前 DRM direct
+> scanout 的 LINEAR dmabuf 软件物化到表面 image，按最终可见像素输出（含 CPU
+> canvas 上的光标/UI）；`wlr-screencopy` 格式/命名不变。QEMU virtio-gpu VM 中
+> 直扫客户端通过 screencopy 读取四色象限并逐点断言（`SCREENCOPY OK`），CPU 回退
+> 路径同样通过。**未完成**：父链 `weston→A→B→GPU` 由父合成器直接显示的 GPU
+> 内容仍不在 Lws 捕获中（无可移植父回读路径）；多输出捕获语义未实现（当前单
+> 输出）；overview/隐藏时仍捕获 CPU 合成结果。P0-2 剩余项与 P1-2 仍未完成。
+>
 > **v0.9.0 — P1-1 完整线性 modifier/format 软件导入（部分完成）**：无 GPU 父
 > 环境（DRM/headless/非 dmabuf 父）的软件反馈从 4 个 RGB 扩展到 **12 个 LINEAR
 > 格式**：`ARGB8888/XRGB8888/ABGR8888/XBGR8888` + 打包 `YUYV/UYVY` + 双平面
@@ -239,7 +248,7 @@ bin/lws
 
 ```sh
 # 解压 Linux ARM64 或 Android 10 ARM64 包
-tar -xzf lws-v0.9.0-linux-arm64.tar.gz
+tar -xzf lws-v0.10.0-linux-arm64.tar.gz
 
 # 方式一：环境变量（类似 WLR_BACKENDS=wayland）
 LWS_BACKEND=wayland ./lws/bin/lws
@@ -255,7 +264,7 @@ LWS_BACKEND=wayland ./lws/bin/lws
 `wayland-0` 冲突）：
 
 ```
-Lws 0.9.0 wayland 1080x570
+Lws 0.10.0 wayland 1080x570
 Wayland socket: /run/user/1000/lws-0
 ```
 
@@ -444,9 +453,9 @@ v0.2.0 通过 `libgui.so` 的私有 ABI 在 SurfaceFlinger 里创建 root layer�
 （`make check` 跑 569 项套件）：
 
 - **Android 10 ARM64**（`debian:trixie` + Android NDK r27c）：
-  `make android` → `dist/lws-v0.9.0-android10-arm64.tar.gz`；
+  `make android` → `dist/lws-v0.10.0-android10-arm64.tar.gz`；
 - **Linux ARM64**（`debian:bookworm` + `gcc-aarch64-linux-gnu`，glibc 2.36 基线）：
-  `make linux` → `dist/lws-v0.9.0-linux-arm64.tar.gz`；
+  `make linux` → `dist/lws-v0.10.0-linux-arm64.tar.gz`；
 - **Host x86-64**（测试用）：`make host` → `output/host/lws/`；
 - 两个包都走 `scripts/verify-package.sh`：AArch64 ELF、RUNPATH
   `$ORIGIN/../lib`、非系统 `NEEDED` 全部在 `lib/`、包内无 Java/Android 显示库。
@@ -540,8 +549,9 @@ Wayland、GPU/dmabuf 直通、协议和后端依赖链的设计见
   DRM 后端仅在**全屏单一顶层 LINEAR dmabuf**（无 CPU 内容、无子表面、无多窗口）
   时尝试 KMS direct scanout；导入/建 FB/page flip 任一失败都回退 CPU 软件导入。
   多窗口/遮挡/overview、嵌套父链 GPU 内容仍按各自路径；没有 EGL/GL 合成器、
-  没有硬件光标平面/overlay。direct scanout 期间软件光标不会显示，CPU
-  `--screenshot` 也不含直扫内容（P2-1）。
+  没有硬件光标平面/overlay。direct scanout 期间软件光标不会显示；`--screenshot`/
+  控制截图/`wlr-screencopy` 会在捕获时把直扫 LINEAR dmabuf 物化进 CPU image
+  （P2-1 部分完成），父合成器直接显示的 GPU 内容仍不包含。
 - **dmabuf 范围与边界**：
   - 嵌套且有 dmabuf 父合成器：顶层与子表面 dmabuf 均直通；多 plane/多 fd 按
     plane 转发；反馈事件透传/合成 v4；父帧回调按 dmabuf 表面分发。
@@ -560,12 +570,14 @@ Wayland、GPU/dmabuf 直通、协议和后端依赖链的设计见
     `/dev/input` evdev/内置 keymap）、多 connector/多输出、热插拔、VT switch
     暂停/恢复、硬件光标平面、每输出旋转/缩放；direct scanout 仅单顶层 XRGB/
     ARGB 单 plane 线性 dmabuf（多 plane/YUV 回退 CPU 软件导入；tiled/压缩等
-    软件不支持的格式会拒绝并记录日志）；`--screenshot`/`--record` 不包含直接
-    扫描的 GPU 内容。
+    软件不支持的格式会拒绝并记录日志）；`--screenshot`/控制截图/`wlr-screencopy`
+    会在捕获时合并直扫 LINEAR dmabuf；父合成器直接显示的 GPU 内容仍不包含，
+    `--record` 仍只录 CPU 帧。
   - 未实现（P1/P2）：P1-1 的 tiled/压缩 modifier 零拷贝与更完整 DRM
     format/modifier 能力表校验（当前对 LINEAR RGB/YUV 支持，tiled/压缩明确拒绝、
-    记录日志；无驱动硬编码）；GPU/CPU 任意 z 序（P1-2）；GPU 直显捕获合并
-    （P2-1）；`wp_linux_dmabuf_feedback_v1` 客户端自定义 tranche 重排（P2-2）
+    记录日志；无驱动硬编码）；GPU/CPU 任意 z 序（P1-2）；P2-1 的父链 GPU 直显
+    捕获合并（DRM 直扫 LINEAR 合并已实现，父合成器直接显示内容与多输出语义
+    未实现）；`wp_linux_dmabuf_feedback_v1` 客户端自定义 tranche 重排（P2-2）
     判定收益不足、不实现（仅转发父反馈）。
   - 显式同步边界：`wp_linux_drm_syncobj_v1` 仅对 linux-dmabuf buffer 生效
     （shm 附加同步点返回 `unsupported_buffer`，符合协议）；DRM 设备无 timeline

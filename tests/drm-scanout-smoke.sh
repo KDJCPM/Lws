@@ -60,7 +60,7 @@ grep -q 'initial modeset on' "$LOG" || fail "DRM initial modeset missing"
 
 echo "-- direct scanout (virtio-gpu dmabuf)"
 XDG_RUNTIME_DIR="$RT" WAYLAND_DISPLAY=wayland-0 \
-  "$TEST" --virtio-gpu --width "$W" --height "$H" >"$OUT/direct.log" 2>&1 &
+  "$TEST" --virtio-gpu --screencopy --width "$W" --height "$H" >"$OUT/direct.log" 2>&1 &
 CPID=$!
 i=0
 while [ $i -lt 100 ]; do
@@ -72,13 +72,15 @@ done
 cat "$OUT/direct.log"
 wait "$CPID" || fail "direct-scanout client failed"
 grep -q 'direct scanout:' "$LOG" || fail "Lws did not use direct scanout for the virtio-gpu dmabuf"
+grep -q 'SCREENCOPY OK mode=virtio-gpu' "$OUT/direct.log" ||
+  fail "screencopy did not capture the direct-scanout content"
 if grep -q 'direct scanout unavailable' "$LOG"; then
   fail "direct scanout unexpectedly fell back"
 fi
 
 echo "-- CPU fallback (memfd dmabuf, KMS cannot import)"
 XDG_RUNTIME_DIR="$RT" WAYLAND_DISPLAY=wayland-0 \
-  "$TEST" --memfd --width "$W" --height "$H" >"$OUT/fallback.log" 2>&1 &
+  "$TEST" --memfd --screencopy --width "$W" --height "$H" >"$OUT/fallback.log" 2>&1 &
 CPID=$!
 i=0
 while [ $i -lt 100 ]; do
@@ -93,6 +95,8 @@ grep -q 'direct scanout unavailable: cannot import dmabuf' "$LOG" ||
   fail "Lws did not attempt and fall back from direct scanout for the memfd dmabuf"
 grep -q 'dmabuf-direct-test: OK mode=memfd released=1' "$OUT/fallback.log" ||
   fail "CPU fallback did not release the client buffer after software import"
+grep -q 'SCREENCOPY OK mode=memfd' "$OUT/fallback.log" ||
+  fail "screencopy did not capture the CPU-fallback content"
 
 kill -0 "$APID" 2>/dev/null || fail "Lws exited during scanout tests"
 kill -TERM "$APID" 2>/dev/null || true
@@ -102,5 +106,5 @@ APID=""
 if grep -q 'error in client communication' "$LOG"; then
   fail "client protocol error in Lws log"
 fi
-echo "drm scanout smoke: PASS (direct KMS scanout + CPU fallback; screenshot $(wc -c < "$OUT/shot.png") bytes)"
+echo "drm scanout smoke: PASS (direct KMS scanout + screencopy merge + CPU fallback; screenshot $(wc -c < "$OUT/shot.png") bytes)"
 exit 0
