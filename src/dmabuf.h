@@ -63,6 +63,10 @@ void lws_dmabuf_surface_set(struct lws_surface *surface,
 void lws_dmabuf_surface_clear(struct lws_surface *surface);
 void lws_dmabuf_surface_destroyed(struct lws_surface *surface);
 
+/* True when the software importer can read this buffer (LINEAR RGB or YUV with
+ * the expected plane count/fds). Used by the z-order fallback. */
+bool lws_dmabuf_software_importable(const struct lws_dmabuf_buffer *buffer);
+
 /* Called by a backend after its dmabuf_feedback snapshot changed; re-sends
  * feedback to all live default/surface feedback objects. */
 void lws_dmabuf_feedback_changed(struct lws *lws);

@@ -17,7 +17,7 @@
 #include <xdg-shell-server-protocol.h>
 #include <xdg-toplevel-icon-v1-server-protocol.h>
 
-#define LWS_VERSION "0.12.0"
+#define LWS_VERSION "0.13.0"
 #define LWS_MAX_INPUTS 24
 #define LWS_COLS 4
 
@@ -268,6 +268,7 @@ struct lws {
   double pointer_x, pointer_y;
   bool pointer_visible;
   bool hw_cursor; /* DRM backend is showing the hardware cursor plane */
+  bool zorder_fallback_logged; /* nested GPU -> software z-order fallback */
 
   /* Globals and resource lists. */
   struct wl_global *wl_compositor;
