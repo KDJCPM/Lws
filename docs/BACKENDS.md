@@ -1,6 +1,6 @@
 # Standard display backends
 
-Lws v0.8.0 is a standard Wayland compositor. It has no SurfaceFlinger/libgui
+Lws v0.9.0 is a standard Wayland compositor. It has no SurfaceFlinger/libgui
 code, does not require root, and never stops Android services. Display output
 comes from one of three backends selected with `--backend` (or `LWS_BACKEND`).
 On top of the backends Lws exposes a set of standard protocols; in nested mode
@@ -21,7 +21,7 @@ Protocols exposed (everything except the core globals is optional for clients):
 | `wl_compositor`, `wl_shm`, `wl_seat`, `wl_output`, `wl_subcompositor` | 4 / 2 / 5 / 4 / 1 | core; shm formats XRGB8888/ARGB8888; subsurface tree for shm content |
 | `xdg_wm_base`, `xdg_toplevel_icon_manager_v1`, `zxdg_decoration_manager_v1` | 3 / 1 / 1 | fullscreen toplevels, icons, no server-side decorations |
 | `wp_viewporter` | 1 | source crop + destination scale for surfaces/subsurfaces (CPU composited) |
-| `zwp_linux_dmabuf_v1` | 4 | v4 feedback; hardware pass-through when nested with a dmabuf-capable parent, otherwise linear-RGB software import |
+| `zwp_linux_dmabuf_v1` | 4 | v4 feedback; hardware pass-through when nested with a dmabuf-capable parent, otherwise linear RGB/YUV software import |
 | `zwp_linux_dmabuf_feedback_v1` | 4 | default + per-surface feedback: format_table, main_device, tranche_target_device/formats/flags/done, done |
 | `wp_linux_drm_syncobj_v1` | 1 | explicit sync for linux-dmabuf; advertised only when a DRM device supports timeline syncobj or the nested parent exposes it |
 | `wp_presentation` | 1 | `clock_id` (CLOCK_MONOTONIC) + presented/discarded feedback |
@@ -193,8 +193,8 @@ modifiers and devices the compositor actually accepts.
 
 Lws is a pass-through/software-import compositor, not an EGL compositor. It
 keeps its CPU canvas and either forwards dmabuf surfaces to a parent compositor
-as GPU subsurfaces or, when no GPU parent exists, imports linear RGB dmabufs
-into the CPU canvas.
+as GPU subsurfaces or, when no GPU parent exists, imports linear RGB/YUV
+dmabufs into the CPU canvas.
 
 ### Protocol (server side, `src/dmabuf.c`)
 
@@ -227,9 +227,11 @@ into the CPU canvas.
     synthesised from valid legacy pairs; main device = parent's main device or
     the machine's first `/dev/dri/renderD*`);
   - no hardware parent (DRM/headless/non-dmabuf parent): a synthetic tranche
-    with `ARGB8888`, `XRGB8888`, `ABGR8888`, `XBGR8888` at
-    `DRM_FORMAT_MOD_LINEAR` and main/target device from a render node if
-    present (else 0).
+    with 12 LINEAR formats — `ARGB8888`, `XRGB8888`, `ABGR8888`, `XBGR8888`,
+    `YUYV`, `UYVY`, `NV12`, `NV21`, `YUV420`, `YVU420`, `YUV422`, `YVU422` —
+    and main/target device from a render node if present (else 0). The list is
+    owned by `g_sw_formats` in `src/dmabuf.c` and is exactly what the software
+    importer accepts.
 
 ### Nested hardware pass-through (`src/wayland_backend.c`)
 
@@ -272,19 +274,31 @@ into the CPU canvas.
 ### Software fallback (`src/surface.c`, `src/dmabuf.c`)
 
 When no parent GPU pass-through is active (DRM, headless, or a parent without
-dmabuf), Lws still exposes v4 feedback for linear 32-bit RGB and imports a
-single-plane dmabuf into the CPU canvas:
+dmabuf), Lws exposes v4 feedback for 12 LINEAR formats and imports them into the
+CPU canvas (`surface_import_dmabuf_software` in `src/surface.c`):
 
-- `mmap(PROT_READ, MAP_SHARED)` the client fd, convert
-  `ARGB8888`/`XRGB8888`/`ABGR8888`/`XBGR8888` to Lws `0xAABBGGRR` order, apply
-  `wl_surface.set_buffer_transform`, replace `surface->image`, and release the
-  client buffer immediately after copying.
-- Bounds are validated (dimensions, pixels, stride, offset and mapping size);
-  tiled/compressed/YUV formats and multi-plane buffers are rejected by the
-  software importer (the hardware pass-through path handles multi-plane).
+- 32-bit RGB: `ARGB8888`, `XRGB8888`, `ABGR8888`, `XBGR8888` (1 plane).
+- Packed 4:2:2: `YUYV`, `UYVY` (1 plane).
+- Semi-planar 4:2:0: `NV12` (Y + interleaved UV), `NV21` (Y + interleaved VU)
+  (2 planes, each with its own fd/offset/stride).
+- Planar 4:2:0/4:2:2: `YUV420`/`YVU420` and `YUV422`/`YVU422` (3 planes).
+- YUV is converted as BT.601 limited range to Lws `0xAABBGGRR`; RGB swaps R/B as
+  before. `wl_surface.set_buffer_transform` is applied after conversion.
+- Every plane's stride/offset/mapping size is validated (dimension/pixel caps,
+  stride bounds, 16 MiB offset cap, 512 MiB map cap); mapping uses
+  `mmap(PROT_READ, MAP_SHARED)` per plane. The client buffer is released after
+  the copy (and after explicit-sync release signalling when present).
+- Tiled/compressed modifiers, YUV 4:4:4 and other formats are rejected: they are
+  never advertised in software feedback, `create_immed` with an unadvertised
+  format/modifier raises `invalid_wl_buffer`, and a rejected attachment is
+  logged once per surface as `dmabuf: software import rejected format ...
+  modifier ... planes ...` (no crash; the window stays blank until a supported
+  buffer arrives). No GPU-driver-specific hardcoding is used.
 - This makes Lws a usable nested-compositor parent on every backend: for example
   headless A → nested Lws B → GPU client with LINEAR dmabufs is displayed by A
-  through software import and covered by `tests/dmabuf-feedback-smoke.sh`.
+  through software import and covered by `tests/dmabuf-feedback-smoke.sh`;
+  `tests/dmabuf-yuv-smoke.sh` verifies NV12 and YUYV quadrants plus feedback
+  consistency (every advertised format accepted with the right plane count).
 
 ### Ownership details
 
@@ -321,10 +335,11 @@ single-plane dmabuf into the CPU canvas:
     works through direct and two-level Lws chains;
   - headless `vkmark` via software import (~800 FPS) and headless A → nested B →
     test client (`tests/dmabuf-feedback-smoke.sh`, CI).
-- Not implemented: direct KMS scan-out of dmabufs, dmabuf compression/tiled
-  software import, multi-plane software import, and arbitrary client-driven
-  tranche reordering (parent feedback is forwarded as-is). Explicit sync is
-  implemented in `src/syncobj.c` (see the next section).
+- Not implemented: dmabuf compression/tiled/4:4:4 software import (rejected and
+  logged), and arbitrary client-driven tranche reordering (parent feedback is
+  forwarded as-is). Direct KMS scan-out of a single fullscreen dmabuf is
+  implemented in the DRM backend (next section). Explicit sync is implemented
+  in `src/syncobj.c` (see below).
 
 ## DRM/KMS direct scanout (P0-2, partial)
 
@@ -359,8 +374,9 @@ dmabuf**:
    panel (no black screen).
 4. Direct scanout is only active for the single fullscreen top-level case.
    Multi-window, overview/recent-tasks, CPU/shmsub-surface content, unsupported
-   formats/modifiers, and tiled/YUV/multi-plane buffers go through the CPU
-   fallback (multi-plane/YUV software import is P1-1 and not implemented yet).
+   formats/modifiers and tiled/compressed/4:4:4 buffers go through the CPU
+   fallback; multi-plane linear YUV is software-imported by P1-1, tiled/
+   compressed formats are rejected with a log.
    The software cursor is not shown while a direct-scanout buffer is scanning
    out (no hardware cursor plane yet), and CPU `--screenshot`/`--record` do not
    include the directly scanned buffer (P2-1).
@@ -380,8 +396,9 @@ that acceptance item remains unverified here.
 master + existing `/dev/input` evdev/keymap are used instead; no logind/seat
 integration), multi-connector/multi-output, hotplug, VT switch pause/resume,
 hardware cursor plane, per-output rotation/scaling, and direct scanout for
-multi-plane/YUV/tiled buffers. The compositor remains a single-output,
-single-window fullscreen model.
+multi-plane/YUV/tiled buffers (these fall back to CPU software import for
+supported linear RGB/YUV, or are rejected for tiled/compressed). The compositor
+remains a single-output, single-window fullscreen model.
 
 ## Explicit synchronization (`wp_linux_drm_syncobj_v1`)
 
@@ -572,13 +589,14 @@ bin/lws
 - **GPU/dmabuf scope**: hardware pass-through needs the nested backend and a
   parent with dmabuf v3/v4 + subcompositor; top-level and subsurface dmabufs,
   multi-plane/multi-fd and v4 feedback are supported. DRM/headless expose the
-  linear-RGB software import path; DRM additionally tries direct KMS scanout
-  for a single fullscreen top-level LINEAR dmabuf and falls back to CPU.
+  linear RGB/YUV software import path; DRM additionally tries direct KMS
+  scanout for a single fullscreen top-level LINEAR dmabuf and falls back to CPU.
   Explicit sync (`wp_linux_drm_syncobj_v1`) requires a DRM device with timeline
   syncobj support (or a parent exposing the protocol); it is not advertised on
-  devices without it, and is supported only for linux-dmabuf buffers. No
-  tiled/compressed/YUV software import yet; CPU screenshots exclude
-  parent-displayed and direct-scanned GPU content.
+  devices without it, and is supported only for linux-dmabuf buffers.
+  Tiled/compressed/YUV 4:4:4 software import is not supported (rejected and
+  logged); CPU screenshots exclude parent-displayed and direct-scanned GPU
+  content.
 - **Standalone DRM gaps**: libinput/libseat, multi-output/multi-connector,
   hotplug, VT switch, hardware cursor plane, per-output transform; direct
   scanout only covers the single fullscreen top-level case.

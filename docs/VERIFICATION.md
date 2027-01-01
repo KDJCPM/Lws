@@ -1,9 +1,29 @@
-# 验证记录（v0.8.0：P0-2 DRM 独立上屏与 direct scanout，部分完成）
+# 验证记录（v0.9.0：P1-1 线性 YUV/多平面软件导入，部分完成）
 
-本页记录 Lws **v0.8.0** 的构建与测试证据。v0.8.0 在 v0.7.0 的 P0-1 显式同步
-基础上，为 DRM/KMS 后端增加全屏顶层 LINEAR dmabuf 的 **direct scanout** 与
-CPU 回退；同时保留全部既有能力。**P0-2 未全部完成**：libinput/libseat、多输出/
-热插拔、VT switch、硬件光标平面尚未实现（见下）。
+本页记录 Lws **v0.9.0** 的构建与测试证据。v0.9.0 在 v0.8.0 的 DRM 直扫基础上，
+把软件 dmabuf 导入从 4 个线性 RGB 扩展到 **12 个 LINEAR 格式**（4 RGB + YUYV/
+UYVY + NV12/NV21 + YUV420/YVU420/YUV422/YVU422），并新增反馈一致性/截图/protocol
+error 测试。**仍不完整**：P1-1 的 tiled/压缩零拷贝未实现（明确拒绝并记录）；
+P0-2 剩余项与 P1-2/P2 仍未完成（见下）。
+
+**v0.9.0 新增**：
+
+- 软件导入（`surface_import_dmabuf_software`）：32 位 RGB 单 plane；YUYV/UYVY
+  打包 4:2:2 单 plane；NV12/NV21 双平面（每 plane 独立 fd/offset/stride）；
+  YUV420/YVU420/YUV422/YVU422 三平面；BT.601 limited range 转 Lws canvas；
+  stride/offset/map 上限校验；`buffer_transform` 生效。
+- 软件 feedback 与导入集合一致：`g_sw_formats` 12 个 LINEAR 格式；所有广告
+  格式均能以正确 plane 数创建；未广告格式/modifier 在 `create_immed` 阶段报
+  `invalid_wl_buffer`；软件导入拒绝时按 surface 限频记录
+  `dmabuf: software import rejected ...`（不崩溃）。
+- 测试：`tests/test_dmabuf_yuv.c` + `tests/dmabuf-yuv-smoke.sh`（NV12/YUYV
+  四色象限截图逐点断言；12 格式 feedback 一致性；tiled modifier protocol error
+  后 Lws 存活）；纳入 CI test job。
+- 保留 v0.8.0 DRM 直扫/回退、v0.7.0 P0-1 显式同步、v0.6.0 dmabuf v4/feedback/
+  父容器全部能力。
+
+**v0.8.0（历史）**：P0-2 直扫/回退（部分完成）。**v0.7.0**：P0-1 显式同步。
+**v0.6.0**：dmabuf v4/feedback/父容器。以下保留历史数据。
 
 **v0.8.0 新增**：
 
@@ -70,18 +90,18 @@ Java；Android 10 包仍是标准无 root Wayland 合成器。
 
 - 工作流：[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
 - **Android 10 ARM64 包**（`debian:trixie` + NDK r27c）：
-  `make android` → `dist/lws-v0.8.0-android10-arm64.tar.gz`
+  `make android` → `dist/lws-v0.9.0-android10-arm64.tar.gz`
 - **Linux ARM64 包**（`debian:bookworm` + `gcc-aarch64-linux-gnu`，glibc 2.36 基线）：
-  `make linux` → `dist/lws-v0.8.0-linux-arm64.tar.gz`
+  `make linux` → `dist/lws-v0.9.0-linux-arm64.tar.gz`
 - 包结构不变：`lws/bin/lws`（RUNPATH `$ORIGIN/../lib`）+ `lws/lib/{liblws.so,
   libwayland-server.so, libwayland-client.so, libdrm.so*, libffi.so*}`；
   无 Android 显示库/Java。两个 build job 运行
   [`scripts/verify-package.sh`](../scripts/verify-package.sh)。
-- v0.4.0/0.4.1/0.5.0/0.6.0/0.7.0/0.8.0 新增协议/代码都在 `liblws.so` 内，不增加外部依赖；新 XML 来自
+- v0.4.0/0.4.1/0.5.0/0.6.0/0.7.0/0.8.0/0.9.0 新增协议/代码都在 `liblws.so` 内，不增加外部依赖；新 XML 来自
   wayland-protocols（MIT，`protocols/COPYING-wayland-protocols`）；核心
   `wl_data_device_manager` 来自 `third_party/wayland/wayland.xml`。
 
-当前发布：[v0.8.0](https://github.com/KDJCPM/Lws/releases/tag/v0.8.0)（SHA 见文末）。
+当前发布：[v0.9.0](https://github.com/KDJCPM/Lws/releases/tag/v0.9.0)（SHA 见文末）。
 
 ## v0.6.0 目标与实现（dmabuf v4 feedback + 父容器）
 
@@ -206,6 +226,58 @@ tiled/压缩/YUV 或多 plane 软件导入；GPU 子表面恒在 CPU canvas 之�
 `--screenshot`/`--record` 包含软件导入 dmabuf，但不包含父合成器直接显示的 GPU
 画面。`weston-simple-dmabuf-egl` 的隐式 modifier 兼容路径会原样转发给父
 合成器；v4 feedback 本身绝不广告 INVALID modifier。
+
+## v0.9.0：P1-1 YUV/多平面软件导入验证
+
+**Host 回归 + 新测试**：
+
+| 测试 | 结果 |
+|---|---|
+| `tests/run-tests.sh host` | **569 PASS** |
+| `tests/protocol-smoke.sh` | **25 interfaces PASS** |
+| `tests/compat-smoke.sh` | PASS |
+| `tests/dmabuf-feedback-smoke.sh` | PASS；headless 软件 feedback `table=12`（原 4），嵌套硬件仍 `table=38` |
+| `tests/dmabuf-yuv-smoke.sh` | **PASS**（详见下） |
+| `scripts/gpu-vkmark-test.sh` / `gpu-chain-test.sh` | 见 v0.8.0 基线；v0.9.0 改动不触及硬件路径（回归见下方 CI） |
+
+`tests/dmabuf-yuv-smoke.sh` 实际输出：
+
+```
+== dmabuf YUV software import smoke ==
+PASS nv12 software import (800x600, BT.601 quadrants correct)
+dmabuf-yuv-test: READY format=nv12 feedback=12
+dmabuf-yuv-test: OK format=nv12
+PASS yuyv software import (800x600, BT.601 quadrants correct)
+dmabuf-yuv-test: READY format=yuyv feedback=12
+dmabuf-yuv-test: OK format=yuyv
+[destroyed object]: error 7: could not create dmabuf wl_buffer
+dmabuf-yuv-test: unsupported-format protocol error OK
+dmabuf YUV smoke: PASS (NV12 + YUYV quadrants, 12-format feedback consistency, unsupported-modifier error)
+```
+
+- headless Lws 800x600 的 default/surface feedback 均为 `table=12`（4 RGB +
+  8 YUV，全部 LINEAR、无 INVALID、无重复）；客户端遍历每个广告格式，以正确
+  plane 数（RGB/YUYV=1、NV12/NV21=2、YUV420/422=3）调用 `create_immed`，全部
+  成功 → feedback 与实际接受能力一致；
+- NV12（2 个独立 memfd plane）与 YUYV（打包 1 plane）全屏 buffer 的 BT.601
+  四色象限经 Lws 截图逐点断言：红/绿/蓝/白均正确（容忍压缩/舍入）；转换代码
+  位于 `src/surface.c`，无 GPU 驱动硬编码；
+- 未广告的 tiled modifier（`0x0100000000000001`）`create_immed` 触发
+  `invalid_wl_buffer` protocol error，仅断开该客户端；Lws 继续存活并可退出；
+- 软件拒绝日志路径：未支持格式/modifier 的 attach 会在 `src/surface.c` 以
+  `dmabuf: software import rejected ...` 限频记录（tiled 在创建阶段已先拒绝，
+  该日志用于 legacy/隐式或软件不支持但协议接受的组合）。
+
+**未完成（P1-1 及之后）**：
+
+- tiled/压缩 modifier 的“支持的 modifier 零拷贝”未实现；当前是明确拒绝 + 日志，
+  无对应 GPU 驱动能力表查询（不硬编码驱动，仅 LINEAR RGB/YUV 软件支持）。
+- `wp_linux_dmabuf_feedback_v1` 软件 tranche 精确反映 12 个 LINEAR 格式；硬件
+  仍转发父 feedback（38 格式），不做驱动能力探测。
+- P0-2 剩余：libinput/libseat、多输出/热插拔、VT switch、硬件光标、每输出
+  变换；P1-2 任意 z 序、P2-1 捕获合并未实现；P2-2 判定不实现。
+- 未做真实视频客户端（mpv/GStreamer）端到端测试；BT.601 limited range 与
+  NV12/YUYV 已通过确定性客户端与截图验证。
 
 ## v0.8.0：P0-2 DRM direct scanout / 回退验证
 
@@ -643,11 +715,12 @@ DRM backend 未改动；v0.4.1 CI 会重新运行该 job。
 - `--screenshot`/`--record` 不包含父合成器直接显示的 GPU 画面；GPU 验证使用
   父合成器截图（`weston --debug` + `weston-screenshooter`）。
 
-## 未实现/限制（v0.8.0）
+## 未实现/限制（v0.9.0）
 
-- DRM/headless 默认 CPU 软件合成（dumb + wl_shm）；dmabuf 为 linear RGB 软件
-  导入。DRM 后端对单一全屏顶层 LINEAR dmabuf 尝试 KMS direct scanout，失败回退
-  CPU；tiled/压缩/YUV 与多 plane dmabuf 不能软件导入（P1-1 未实现）。screencopy
+- DRM/headless 默认 CPU 软件合成（dumb + wl_shm）；dmabuf 软件导入支持线性
+  RGB 与线性 YUV（YUYV/UYVY、NV12/NV21、平面 4:2:0/4:2:2，BT.601），多 plane/
+  独立 fd 可导入。DRM 后端对单一全屏顶层 LINEAR dmabuf 尝试 KMS direct scanout，
+  失败回退 CPU；tiled/压缩/YUV 4:4:4 不支持，创建阶段拒绝/记录日志。screencopy
   只捕获 CPU canvas（含软件导入 dmabuf）；父合成器直接显示与 DRM 直扫的 GPU
   dmabuf 不在截图/录屏中（P2-1 未实现）。
 - P0-2 剩余：libinput/libseat、多输出/connector、热插拔、VT switch、硬件光标

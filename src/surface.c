@@ -237,90 +237,284 @@ static uint32_t transform_inverse_for_compositor(uint32_t transform) {
   }
 }
 
-/* Import a linear single-plane dmabuf into the CPU image. Used when the
- * display backend cannot forward dmabufs to a parent (DRM/headless, or nested
- * on a parent without dmabuf support). Linear 32-bit RGB formats are converted
- * to Lws's 0xAABBGGRR memory order; tiled/compressed/YUV dmabufs are rejected
- * (the software feedback advertises only linear RGB). */
-static bool surface_import_dmabuf_software(struct lws_surface *surface,
-                                           struct lws_dmabuf_buffer *buf) {
-  if (!surface || !buf || buf->nplanes != 1 || buf->fds[0] < 0)
+/* Software import of a LINEAR dmabuf into the CPU image. Supports 32-bit RGB
+ * (1 plane), packed 4:2:2 YUYV/UYVY (1 plane), NV12/NV21 (2 planes) and planar
+ * YUV420/YVU420/YUV422/YVU422 (3 planes). YUV is converted as BT.601 limited
+ * range. Tiled/compressed modifiers and other formats are rejected and logged
+ * once per surface; the software feedback only advertises what this importer
+ * actually supports. */
+
+#define SW_MAX_PLANES 4
+
+struct sw_plane_map {
+  void *map;
+  size_t len;
+  const uint8_t *base;
+  size_t stride;
+};
+
+enum sw_yuv_kind {
+  SW_RGB,
+  SW_YUYV,
+  SW_UYVY,
+  SW_NV12,
+  SW_NV21,
+  SW_PLANAR420,
+  SW_PLANAR422,
+  SW_YVU420,
+  SW_YVU422,
+};
+
+static int sw_format_kind(uint32_t format, int *nplanes) {
+  switch (format) {
+  case DRM_FORMAT_ARGB8888:
+  case DRM_FORMAT_XRGB8888:
+  case DRM_FORMAT_ABGR8888:
+  case DRM_FORMAT_XBGR8888:
+    *nplanes = 1;
+    return SW_RGB;
+  case DRM_FORMAT_YUYV:
+    *nplanes = 1;
+    return SW_YUYV;
+  case DRM_FORMAT_UYVY:
+    *nplanes = 1;
+    return SW_UYVY;
+  case DRM_FORMAT_NV12:
+    *nplanes = 2;
+    return SW_NV12;
+  case DRM_FORMAT_NV21:
+    *nplanes = 2;
+    return SW_NV21;
+  case DRM_FORMAT_YUV420:
+    *nplanes = 3;
+    return SW_PLANAR420;
+  case DRM_FORMAT_YVU420:
+    *nplanes = 3;
+    return SW_YVU420;
+  case DRM_FORMAT_YUV422:
+    *nplanes = 3;
+    return SW_PLANAR422;
+  case DRM_FORMAT_YVU422:
+    *nplanes = 3;
+    return SW_YVU422;
+  default:
+    *nplanes = 0;
+    return -1;
+  }
+}
+
+static bool sw_map_plane(const struct lws_dmabuf_buffer *buf, int idx,
+                         size_t min_stride, int rows, struct sw_plane_map *pm) {
+  if (idx < 0 || idx >= SW_MAX_PLANES || idx >= buf->nplanes ||
+      buf->fds[idx] < 0 || rows <= 0)
     return false;
-  if (buf->width <= 0 || buf->height <= 0 ||
+  size_t stride = buf->planes[idx].stride;
+  if (stride < min_stride || stride > min_stride * 4u + 4096u)
+    return false;
+  size_t offset = buf->planes[idx].offset;
+  if (offset > 16u * 1024u * 1024u)
+    return false;
+  size_t len = offset + stride * (size_t)rows;
+  if (len == 0 || len > 512u * 1024u * 1024u)
+    return false;
+  void *map = mmap(NULL, len, PROT_READ, MAP_SHARED, buf->fds[idx], 0);
+  if (map == MAP_FAILED)
+    return false;
+  pm->map = map;
+  pm->len = len;
+  pm->base = (const uint8_t *)map + offset;
+  pm->stride = stride;
+  return true;
+}
+
+static void sw_unmap_planes(struct sw_plane_map *pm, int n) {
+  for (int i = 0; i < n; i++) {
+    if (pm[i].map)
+      munmap(pm[i].map, pm[i].len);
+    memset(&pm[i], 0, sizeof(pm[i]));
+  }
+}
+
+static inline uint32_t sw_clamp8(int v) {
+  if (v < 0)
+    return 0;
+  if (v > 255)
+    return 255;
+  return (uint32_t)v;
+}
+
+/* Lws canvas order is 0xAABBGGRR: bytes R,G,B,A in memory (little-endian). */
+static inline uint32_t sw_yuv_to_lws(uint8_t y, uint8_t u, uint8_t v) {
+  int c = (int)y - 16;
+  int d = (int)u - 128;
+  int e = (int)v - 128;
+  uint32_t r = sw_clamp8((298 * c + 409 * e + 128) >> 8);
+  uint32_t g = sw_clamp8((298 * c - 100 * d - 208 * e + 128) >> 8);
+  uint32_t b = sw_clamp8((298 * c + 516 * d + 128) >> 8);
+  return 0xff000000u | (b << 16) | (g << 8) | r;
+}
+
+static bool surface_import_dmabuf_software_inner(struct lws_surface *surface,
+                                                 struct lws_dmabuf_buffer *buf) {
+  if (!surface || !buf || buf->width <= 0 || buf->height <= 0 ||
       buf->width > LWS_MAX_SURFACE_SIDE || buf->height > LWS_MAX_SURFACE_SIDE)
     return false;
   if ((uint64_t)buf->width * (uint64_t)buf->height > LWS_MAX_SURFACE_PIXELS)
     return false;
-  /* Explicit LINEAR is guaranteed row-major. Legacy clients often send the
-   * implicit modifier even when only LINEAR was advertised; try those too,
-   * which works when the exporter allocated a linear buffer. */
   if (buf->modifier != (uint64_t)DRM_FORMAT_MOD_LINEAR &&
       buf->modifier != (uint64_t)DRM_FORMAT_MOD_INVALID)
     return false;
-  const size_t stride = buf->planes[0].stride;
-  if (stride < (size_t)buf->width * 4u ||
-      stride > (size_t)buf->width * 16u + 4096u)
+  int required = 0;
+  int kind = sw_format_kind(buf->format, &required);
+  if (kind < 0 || required != buf->nplanes)
     return false;
-  const size_t offset = buf->planes[0].offset;
-  if (offset > 16u * 1024u * 1024u)
-    return false;
-  const size_t map_len = offset + stride * (size_t)buf->height;
-  if (map_len == 0 || map_len > 512u * 1024u * 1024u)
-    return false;
-  void *map = mmap(NULL, map_len, PROT_READ, MAP_SHARED, buf->fds[0], 0);
-  if (map == MAP_FAILED)
-    return false;
-  const uint8_t *base = (const uint8_t *)map + offset;
-  uint32_t *out = malloc((size_t)buf->width * (size_t)buf->height *
-                         sizeof(uint32_t));
-  if (!out) {
-    munmap(map, map_len);
-    return false;
+  const int w = buf->width, h = buf->height;
+  const int cw = (w + 1) / 2;
+  const int ch = (kind == SW_PLANAR422 || kind == SW_YVU422) ? h : (h + 1) / 2;
+  struct sw_plane_map planes[SW_MAX_PLANES];
+  memset(planes, 0, sizeof(planes));
+  int mapped = 0;
+  bool ok = false;
+  uint32_t *out = NULL;
+
+  if (kind == SW_RGB) {
+    if (!sw_map_plane(buf, 0, (size_t)w * 4u, h, &planes[0]))
+      goto out;
+    mapped = 1;
+  } else if (kind == SW_YUYV || kind == SW_UYVY) {
+    if (!sw_map_plane(buf, 0, (size_t)w * 2u, h, &planes[0]))
+      goto out;
+    mapped = 1;
+  } else if (kind == SW_NV12 || kind == SW_NV21) {
+    if (!sw_map_plane(buf, 0, (size_t)w, h, &planes[0]) ||
+        !sw_map_plane(buf, 1, (size_t)cw * 2u, ch, &planes[1]))
+      goto out;
+    mapped = 2;
+  } else {
+    if (!sw_map_plane(buf, 0, (size_t)w, h, &planes[0]) ||
+        !sw_map_plane(buf, 1, (size_t)cw, ch, &planes[1]) ||
+        !sw_map_plane(buf, 2, (size_t)cw, ch, &planes[2]))
+      goto out;
+    mapped = 3;
   }
-  for (int y = 0; y < buf->height; y++) {
-    const uint32_t *src =
-        (const uint32_t *)(const void *)(base + (size_t)y * stride);
-    uint32_t *dst = out + (size_t)y * (size_t)buf->width;
-    for (int x = 0; x < buf->width; x++) {
-      const uint32_t p = src[x];
-      uint32_t q;
-      switch (buf->format) {
-      case DRM_FORMAT_ARGB8888:
-        q = (p & 0xff00ff00u) | ((p & 0x000000ffu) << 16) |
-            ((p & 0x00ff0000u) >> 16);
-        break;
-      case DRM_FORMAT_XRGB8888:
-        q = 0xff000000u | (p & 0x0000ff00u) | ((p & 0x000000ffu) << 16) |
-            ((p & 0x00ff0000u) >> 16);
-        break;
-      case DRM_FORMAT_ABGR8888:
-        q = p;
-        break;
-      case DRM_FORMAT_XBGR8888:
-        q = p | 0xff000000u;
-        break;
-      default:
-        free(out);
-        munmap(map, map_len);
-        return false;
+
+  out = malloc((size_t)w * (size_t)h * sizeof(uint32_t));
+  if (!out)
+    goto out;
+
+  for (int y = 0; y < h; y++) {
+    uint32_t *dst = out + (size_t)y * (size_t)w;
+    if (kind == SW_RGB) {
+      const uint32_t *src = (const uint32_t *)(const void *)(planes[0].base +
+                                                             (size_t)y *
+                                                                 planes[0].stride);
+      for (int x = 0; x < w; x++) {
+        uint32_t p = src[x];
+        switch (buf->format) {
+        case DRM_FORMAT_ARGB8888:
+          dst[x] = (p & 0xff00ff00u) | ((p & 0x000000ffu) << 16) |
+                   ((p & 0x00ff0000u) >> 16);
+          break;
+        case DRM_FORMAT_XRGB8888:
+          dst[x] = 0xff000000u | (p & 0x0000ff00u) |
+                   ((p & 0x000000ffu) << 16) | ((p & 0x00ff0000u) >> 16);
+          break;
+        case DRM_FORMAT_ABGR8888:
+          dst[x] = p;
+          break;
+        default: /* XBGR8888 */
+          dst[x] = p | 0xff000000u;
+          break;
+        }
       }
-      dst[x] = q;
+    } else if (kind == SW_YUYV || kind == SW_UYVY) {
+      const uint8_t *src = planes[0].base + (size_t)y * planes[0].stride;
+      for (int x = 0; x < w; x += 2) {
+        uint8_t y0, y1, u, v;
+        if (kind == SW_YUYV) {
+          y0 = src[x * 2 + 0];
+          u = src[x * 2 + 1];
+          y1 = src[x * 2 + 2];
+          v = src[x * 2 + 3];
+        } else {
+          u = src[x * 2 + 0];
+          y0 = src[x * 2 + 1];
+          v = src[x * 2 + 2];
+          y1 = src[x * 2 + 3];
+        }
+        dst[x] = sw_yuv_to_lws(y0, u, v);
+        if (x + 1 < w)
+          dst[x + 1] = sw_yuv_to_lws(y1, u, v);
+      }
+    } else if (kind == SW_NV12 || kind == SW_NV21) {
+      const uint8_t *ys = planes[0].base + (size_t)y * planes[0].stride;
+      const uint8_t *uv = planes[1].base + (size_t)(y / 2) * planes[1].stride;
+      for (int x = 0; x < w; x++) {
+        uint8_t a = uv[(x / 2) * 2], b = uv[(x / 2) * 2 + 1];
+        uint8_t u = kind == SW_NV12 ? a : b;
+        uint8_t v = kind == SW_NV12 ? b : a;
+        dst[x] = sw_yuv_to_lws(ys[x], u, v);
+      }
+    } else {
+      bool swap = (kind == SW_YVU420 || kind == SW_YVU422);
+      int cy = (kind == SW_PLANAR422 || kind == SW_YVU422) ? y : y / 2;
+      const uint8_t *ys = planes[0].base + (size_t)y * planes[0].stride;
+      const uint8_t *us = planes[1].base + (size_t)cy * planes[1].stride;
+      const uint8_t *vs = planes[2].base + (size_t)cy * planes[2].stride;
+      for (int x = 0; x < w; x++) {
+        uint8_t u = us[x / 2], v = vs[x / 2];
+        if (swap) {
+          uint8_t t = u;
+          u = v;
+          v = t;
+        }
+        dst[x] = sw_yuv_to_lws(ys[x], u, v);
+      }
     }
   }
-  munmap(map, map_len);
-  int out_w = buf->width, out_h = buf->height;
+
+  int out_w = w, out_h = h;
   if (surface->buffer_transform != WL_OUTPUT_TRANSFORM_NORMAL &&
       !image_apply_transform(&out, &out_w, &out_h,
                              surface->buffer_transform)) {
     free(out);
-    return false;
+    out = NULL;
+    goto out;
   }
   free(surface->image);
   surface->image = out;
   surface->image_w = out_w;
   surface->image_h = out_h;
   surface->image_serial++;
-  return true;
+  ok = true;
+
+out:
+  sw_unmap_planes(planes, mapped);
+  if (!ok && out)
+    free(out);
+  return ok;
+}
+
+static bool surface_import_dmabuf_software(struct lws_surface *surface,
+                                           struct lws_dmabuf_buffer *buf) {
+  if (surface_import_dmabuf_software_inner(surface, buf)) {
+    if (surface)
+      surface->dmabuf_reject_logged = false;
+    return true;
+  }
+  if (surface && surface->lws && !surface->dmabuf_reject_logged) {
+    lws_log(surface->lws,
+            "dmabuf: software import rejected format 0x%x modifier 0x%llx "
+            "planes=%d %dx%d; supported: linear ARGB/XRGB/ABGR/XBGR, "
+            "YUYV/UYVY, NV12/NV21, planar YUV420/YVU420/YUV422/YVU422 "
+            "(tiled/compressed and other YUV formats are not importable)",
+            buf ? buf->format : 0,
+            buf ? (unsigned long long)buf->modifier : 0ull,
+            buf ? buf->nplanes : 0, buf ? buf->width : 0,
+            buf ? buf->height : 0);
+    surface->dmabuf_reject_logged = true;
+  }
+  return false;
 }
 
 /* ---- public surface API --------------------------------------------------- */

@@ -61,6 +61,15 @@ static struct lws_dmabuf_format g_sw_formats[] = {
     {.format = DRM_FORMAT_XRGB8888, .modifier = DRM_FORMAT_MOD_LINEAR},
     {.format = DRM_FORMAT_ABGR8888, .modifier = DRM_FORMAT_MOD_LINEAR},
     {.format = DRM_FORMAT_XBGR8888, .modifier = DRM_FORMAT_MOD_LINEAR},
+    /* Linear packed/planar YUV for software import (BT.601 limited range). */
+    {.format = DRM_FORMAT_YUYV, .modifier = DRM_FORMAT_MOD_LINEAR},
+    {.format = DRM_FORMAT_UYVY, .modifier = DRM_FORMAT_MOD_LINEAR},
+    {.format = DRM_FORMAT_NV12, .modifier = DRM_FORMAT_MOD_LINEAR},
+    {.format = DRM_FORMAT_NV21, .modifier = DRM_FORMAT_MOD_LINEAR},
+    {.format = DRM_FORMAT_YUV420, .modifier = DRM_FORMAT_MOD_LINEAR},
+    {.format = DRM_FORMAT_YVU420, .modifier = DRM_FORMAT_MOD_LINEAR},
+    {.format = DRM_FORMAT_YUV422, .modifier = DRM_FORMAT_MOD_LINEAR},
+    {.format = DRM_FORMAT_YVU422, .modifier = DRM_FORMAT_MOD_LINEAR},
 };
 static struct lws_dmabuf_tranche g_sw_tranche;
 static struct lws_dmabuf_feedback g_sw_feedback;
@@ -958,7 +967,7 @@ void lws_dmabuf_init(struct lws *lws) {
       return;
     }
     lws_log(lws, "dmabuf: zwp_linux_dmabuf_v1 v4 + feedback exposed "
-                 "(software import, linear RGB only)");
+                 "(software import: linear RGB + YUV)");
     return;
   }
   if (!wl_global_create(lws->display, &zwp_linux_dmabuf_v1_interface,

@@ -49,6 +49,9 @@ root check, and no stopping of SurfaceFlinger or Android services.
     compositor. UI/overview remain CPU-composited.
     For a single fullscreen top-level LINEAR dmabuf the DRM backend also tries
     KMS direct scanout (with automatic CPU software-import fallback).
+      Software dmabuf import covers linear RGB and linear YUV (packed YUYV/UYVY,
+    NV12/NV21, planar YUV420/YVU420/YUV422/YVU422 in BT.601 limited range);
+    tiled/compressed/4:4:4 buffers are rejected with a rate-limited log.
   - **Headless**: `--no-output`, CPU canvas only.
 - `--no-output` / nested never require root, DRM, or `/dev/input` (unless
   `--evdev`); DRM uses only the permissions of the opened card/input nodes.
@@ -66,6 +69,7 @@ root check, and no stopping of SurfaceFlinger or Android services.
 | Nested Wayland output + input forwarding + parent v4 feedback + multi-surface GPU dmabuf pass-through | `src/wayland_backend.c` |
 | `zwp_linux_dmabuf_v1` v4 + `zwp_linux_dmabuf_feedback_v1` server, valid-modifier snapshots, multi-plane ownership, software RGB import | `src/dmabuf.c`, `src/dmabuf.h`, `src/surface.c` |
 | `wp_linux_drm_syncobj_v1` explicit sync server, timeline wait/signal, parent forwarding bridge | `src/syncobj.c`, `src/syncobj.h`, `src/wayland_backend.c` |
+| Software dmabuf import: 32-bit RGB, packed YUYV/UYVY, NV12/NV21, planar YUV420/422 (BT.601), rejection logging | `src/surface.c`, `src/dmabuf.c` |
 | `wl_subcompositor` and subsurface tree | `src/subcompositor.c` |
 | `wp_viewporter` crop/scale | `src/viewporter.c` |
 | presentation, fractional-scale, cursor-shape, single-pixel, content-type, tearing-control, xdg-output, xdg-activation | `src/extra_protocols.c`, `src/extra_protocols.h` |
@@ -225,6 +229,11 @@ headless Lws A → nested Lws B parent-forwarding chain.
 XRGB8888 dmabuf must trigger `direct scanout:` and page-flip release; a memfd
 dmabuf must log `direct scanout unavailable` and fall back to software import,
 release the client buffer, and keep the DRM output working.
+`tests/dmabuf-yuv-smoke.sh` runs in the host test job: headless Lws advertises 12
+LINEAR software formats; every advertised format must be accepted with the right
+plane count (NV12/NV21 2 planes, YUV420/422 3 planes, packed 1 plane); NV12 and
+YUYV fullscreen BT.601 quadrants are screenshot-asserted; an unadvertised tiled
+modifier must raise a protocol error without killing Lws.
 `scripts/gpu-nested-test.sh` reproduces GPU
 dmabuf pass-through using a parent weston GL renderer and
 `weston-simple-dmabuf-egl` (legacy dmabuf `create` path); it needs a DRM
@@ -271,9 +280,11 @@ CRTC. Explicit sync (`wp_linux_drm_syncobj_v1`) is advertised only when the
 DRM device supports timeline syncobj (or a parent exposes it) and supports
 linux-dmabuf only. DRM direct scanout covers only a single fullscreen top-level
 LINEAR dmabuf; libinput/libseat, multi-output, hotplug, VT switch, hardware
-cursor and per-output transform are not implemented (P0-2 gaps); P1-1
-multi-plane/YUV software import, P1-2 arbitrary GPU/CPU z-order and P2-1 GPU
-capture are also not implemented. Protocols not implemented: IME/text-input,
+cursor and per-output transform are not implemented (P0-2 gaps). P1-1 software
+import covers linear RGB + linear YUV (packed/semi-planar/planar 4:2:0/4:2:2);
+tiled/compressed/4:4:4 formats are rejected with a log, not imported or
+zero-copy composited. P1-2 arbitrary GPU/CPU z-order and P2-1 GPU capture are
+not implemented. Protocols not implemented: IME/text-input,
 layer-shell, Xwayland, foreign-toplevel, data-control, idle-notify,
 output-management, gamma, session-lock, export-dmabuf, tablet-v2, virtual
 keyboard/pointer.
