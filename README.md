@@ -23,17 +23,19 @@ Lws **不要求 root**，不会停止 SurfaceFlinger/composer，也不依赖 And
 
 仓库：<https://github.com/KDJCPM/Lws>  
 作者：<https://github.com/KDJCPM>  
-发布：[v0.11.0](https://github.com/KDJCPM/Lws/releases/tag/v0.11.0) · CI：[Actions](https://github.com/KDJCPM/Lws/actions)
+发布：[v0.12.0](https://github.com/KDJCPM/Lws/releases/tag/v0.12.0) · CI：[Actions](https://github.com/KDJCPM/Lws/actions)
 
-> **v0.11.0 — P0-2 硬件光标平面（partial）**：DRM 后端新增 64x64 ARGB8888
-> 硬件光标平面（dumb buffer + 软件箭头位图 + `drmModeSetCursor2`/
-> `drmModeMoveCursor`）；在 direct scanout 期间显示，指针移动时更新位置；
-> 退回 CPU 合成/overview/`--no-cursor`/pointer lock 时隐藏并由 canvas 软件光标
-> 接管。QEMU virtio-gpu VM 验证 cursor plane 初始化、`hardware cursor shown at`
-> 更新、直扫/回退/screencopy 继续通过。**仍未实现**：CPU 合成模式的硬件光标
-> （仍画进 canvas）、libinput/libseat、多输出/热插拔、VT switch；P1-2 等仍未完成。
+> **v0.12.0 — P0-2 硬件光标覆盖 CPU + 直扫模式**：DRM 后端在常规 CPU 合成与
+> direct scanout 下都使用 64x64 ARGB8888 硬件光标平面（`drmModeSetCursor2`/
+> `drmModeMoveCursor`）；`lws_render_cursor()` 在硬件光标活跃时不再把软件箭头
+> 画进 canvas。overview、`--no-cursor`、pointer lock、光标 plane 不可用或退出时
+> 回退软件光标；`--screenshot`/`wlr-screencopy` 捕获时临时绘制软件光标以包含
+> 可见指针（cursor plane 本身不参与 capture）。VM 测试分别验证直扫与 CPU 回退
+> 模式的指针移动（`hardware cursor shown at 255,191` / `767,575`），直扫、
+> screencopy 像素、回退 release 继续通过。**仍未实现**：libinput/libseat、
+> 多输出/热插拔、VT switch、每输出缩放/旋转；P1-2 等仍未完成。
 >
-> **v0.10.0 — P2-1 DRM 直扫内容捕获合并（部分完成）**：新增捕获准备钩子：
+> **v0.10.0 — P2-1 DRM 直扫捕获合并（部分完成）**：新增捕获准备钩子：
 > `--screenshot`/控制 socket 截图与 `wlr-screencopy` 在合成前把当前 DRM direct
 > scanout 的 LINEAR dmabuf 软件物化到表面 image，按最终可见像素输出（含 CPU
 > canvas 上的光标/UI）；`wlr-screencopy` 格式/命名不变。QEMU virtio-gpu VM 中
@@ -256,7 +258,7 @@ bin/lws
 
 ```sh
 # 解压 Linux ARM64 或 Android 10 ARM64 包
-tar -xzf lws-v0.11.0-linux-arm64.tar.gz
+tar -xzf lws-v0.12.0-linux-arm64.tar.gz
 
 # 方式一：环境变量（类似 WLR_BACKENDS=wayland）
 LWS_BACKEND=wayland ./lws/bin/lws
@@ -272,7 +274,7 @@ LWS_BACKEND=wayland ./lws/bin/lws
 `wayland-0` 冲突）：
 
 ```
-Lws 0.11.0 wayland 1080x570
+Lws 0.12.0 wayland 1080x570
 Wayland socket: /run/user/1000/lws-0
 ```
 
@@ -461,9 +463,9 @@ v0.2.0 通过 `libgui.so` 的私有 ABI 在 SurfaceFlinger 里创建 root layer�
 （`make check` 跑 569 项套件）：
 
 - **Android 10 ARM64**（`debian:trixie` + Android NDK r27c）：
-  `make android` → `dist/lws-v0.11.0-android10-arm64.tar.gz`；
+  `make android` → `dist/lws-v0.12.0-android10-arm64.tar.gz`；
 - **Linux ARM64**（`debian:bookworm` + `gcc-aarch64-linux-gnu`，glibc 2.36 基线）：
-  `make linux` → `dist/lws-v0.11.0-linux-arm64.tar.gz`；
+  `make linux` → `dist/lws-v0.12.0-linux-arm64.tar.gz`；
 - **Host x86-64**（测试用）：`make host` → `output/host/lws/`；
 - 两个包都走 `scripts/verify-package.sh`：AArch64 ELF、RUNPATH
   `$ORIGIN/../lib`、非系统 `NEEDED` 全部在 `lib/`、包内无 Java/Android 显示库。
@@ -557,8 +559,9 @@ Wayland、GPU/dmabuf 直通、协议和后端依赖链的设计见
   DRM 后端仅在**全屏单一顶层 LINEAR dmabuf**（无 CPU 内容、无子表面、无多窗口）
   时尝试 KMS direct scanout；导入/建 FB/page flip 任一失败都回退 CPU 软件导入。
   多窗口/遮挡/overview、嵌套父链 GPU 内容仍按各自路径；没有 EGL/GL 合成器、
-  direct scanout 期间使用 DRM 硬件光标平面（软件箭头位图）；CPU 合成模式仍把
-  光标画进 canvas，没有 overlay/EGL 合成。`--screenshot`/
+  DRM 硬件光标平面（软件箭头位图）在 CPU 合成与 direct scanout 下均使用；只有
+  cursor plane 不可用/`--no-cursor`/pointer lock/退出时才回退把软件光标画进
+  canvas。没有 overlay/EGL 合成。`--screenshot`/
   控制截图/`wlr-screencopy` 会在捕获时把直扫 LINEAR dmabuf 物化进 CPU image
   （P2-1 部分完成），父合成器直接显示的 GPU 内容仍不包含。
 - **dmabuf 范围与边界**：
