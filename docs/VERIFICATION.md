@@ -947,7 +947,21 @@ DRM backend 未改动；v0.4.1 CI 会重新运行该 job。
 
 ## 发布
 
-- Release：[v0.12.0](https://github.com/KDJCPM/Lws/releases/tag/v0.12.0)
+- Release：[v0.13.0](https://github.com/KDJCPM/Lws/releases/tag/v0.13.0)
+- PR：[#7](https://github.com/KDJCPM/Lws/pull/7)（`feat/p1-2-zorder-linear`）；合并
+  提交 `55ca0a88eb4a`；PR CI 运行
+  [53082555498](https://github.com/KDJCPM/Lws/actions/runs/53082555498) 全绿。
+- Tag 运行：
+  [53082972255](https://github.com/KDJCPM/Lws/actions/runs/53082972255)
+  （`55ca0a88eb4a`）：build-android、build-linux、drm-smoke、test、release 全部
+  成功（新增 z-order smoke CI 步骤通过）。
+- Assets（Release 下载校验；Linux 包 `--version` = `Lws 0.13.0 (55ca0a88eb4a)`）：
+  - `lws-v0.13.0-linux-arm64.tar.gz` — 8,444,897 字节，SHA-256
+    `19318f660a6dfa14dea682ebfedbc8018a7696211d1af2898588ddd2cce56f5a`
+  - `lws-v0.13.0-android10-arm64.tar.gz` — 8,430,479 字节，SHA-256
+    `be6949138dd73a9ec4304b22fc7019694074477ef457102c1978cf09be0d0448`
+  - `SHA256SUMS`、`CHANGELOG.md` 已更新为 v0.13.0。
+- v0.12.0 历史发布：[v0.12.0](https://github.com/KDJCPM/Lws/releases/tag/v0.12.0)
 - PR：[#6](https://github.com/KDJCPM/Lws/pull/6)（`feat/p0-2-hw-cursor-cpu`）；合并
   提交 `21f707244f3b`；PR CI 运行
   [53079976008](https://github.com/KDJCPM/Lws/actions/runs/53079976008) 全绿。
