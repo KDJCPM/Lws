@@ -168,6 +168,12 @@ jobs:
           tests/dmabuf-feedback-smoke.sh output/host/lws/bin/lws \
           output/host/test-dmabuf-feedback "$PWD/tests/out-dmabuf-feedback"
 
+    - name: dmabuf YUV software-import and feedback-consistency smoke test
+      run: |
+        LWS_TEST_OUT="$PWD/tests/out-dmabuf-yuv" \
+          tests/dmabuf-yuv-smoke.sh output/host/lws/bin/lws \
+          output/host/test-dmabuf-yuv "$PWD/tests/out-dmabuf-yuv"
+
     - name: Download Android package
       uses: actions/download-artifact@v4
       with:

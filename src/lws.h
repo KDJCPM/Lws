@@ -17,7 +17,7 @@
 #include <xdg-shell-server-protocol.h>
 #include <xdg-toplevel-icon-v1-server-protocol.h>
 
-#define LWS_VERSION "0.8.0"
+#define LWS_VERSION "0.9.0"
 #define LWS_MAX_INPUTS 24
 #define LWS_COLS 4
 
@@ -181,6 +181,7 @@ struct lws_surface {
    * src/syncobj.c). */
   struct lws_sync_surface *sync;
   struct lws_sync_commit *sync_commit;
+  bool dmabuf_reject_logged; /* rate-limit unsupported software-import log */
 
   /* wp_presentation feedback objects waiting for the next presentation. */
   struct wl_list presentation_feedbacks;

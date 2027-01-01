@@ -23,8 +23,21 @@ Lws **不要求 root**，不会停止 SurfaceFlinger/composer，也不依赖 And
 
 仓库：<https://github.com/KDJCPM/Lws>  
 作者：<https://github.com/KDJCPM>  
-发布：[v0.8.0](https://github.com/KDJCPM/Lws/releases/tag/v0.8.0) · CI：[Actions](https://github.com/KDJCPM/Lws/actions)
+发布：[v0.9.0](https://github.com/KDJCPM/Lws/releases/tag/v0.9.0) · CI：[Actions](https://github.com/KDJCPM/Lws/actions)
 
+> **v0.9.0 — P1-1 完整线性 modifier/format 软件导入（部分完成）**：无 GPU 父
+> 环境（DRM/headless/非 dmabuf 父）的软件反馈从 4 个 RGB 扩展到 **12 个 LINEAR
+> 格式**：`ARGB8888/XRGB8888/ABGR8888/XBGR8888` + 打包 `YUYV/UYVY` + 双平面
+> `NV12/NV21` + 三平面 `YUV420/YVU420/YUV422/YVU422`；按 BT.601 limited range
+> 转换为 Lws CPU canvas，支持多 plane/独立 fd、行 stride、buffer transform。
+> 不支持的 tiled/压缩/其他格式在 `create_immed` 阶段以 protocol error 拒绝，
+> 软件导入失败时按 surface 限频输出可读日志并回退黑屏/CPU（不崩溃）。新增
+> `tests/test-dmabuf-yuv`（反馈一致性：广告的 12 个格式都能以正确 plane 数创建；
+> NV12/YUYV 四色象限截图断言；tiled modifier protocol error 后 Lws 存活）与
+> `tests/dmabuf-yuv-smoke.sh`（纳入 CI）。**仍不完整**：P1-1 的 tiled/压缩格式
+> “支持的 modifier 零拷贝”未实现（仅明确拒绝并记录）；P0-2 剩余项与 P1-2/P2
+> 仍未完成；不宣称全部 P0/P1 完成。
+>
 > **v0.8.0 — P0-2 DRM 独立上屏与 direct scanout（部分完成）**：DRM/KMS 后端在
 > 全屏单一顶层 dmabuf 时尝试 KMS direct scanout：`drmPrimeFDToHandle` →
 > `drmModeAddFB2`（LINEAR，XRGB8888/ARGB8888 等单 plane 格式）→
@@ -136,7 +149,8 @@ Lws **不要求 root**，不会停止 SurfaceFlinger/composer，也不依赖 And
     - 无 GPU 父合成器（DRM、headless、父不支持 dmabuf）时，Lws 仍暴露 v4 +
       feedback，但只广告 `DRM_FORMAT_MOD_LINEAR` 的 32 位 RGB 格式，并把 dmabuf
       通过 `mmap` 软件导入 CPU canvas；因此 Lws 在任何后端都能作为嵌套合成器的
-      父容器（GPU tiled/压缩/YUV dmabuf 仍需真实 GPU 父合成器）。
+      父容器；线性 YUV（NV12/YUYV/平面 4:2:0/4:2:2）可由 CPU 软件导入，
+      tiled/压缩/YUV 4:4:4 等仍需真实 GPU 父合成器。
   - **Headless**：无显示、无 root、无 DRM；完整 Wayland server + 控制 socket +
     PNG 截图/录制。
 - **扩展协议**（除核心 `wl_compositor`/`wl_shm`/`wl_seat`/`wl_output`/
@@ -225,7 +239,7 @@ bin/lws
 
 ```sh
 # 解压 Linux ARM64 或 Android 10 ARM64 包
-tar -xzf lws-v0.8.0-linux-arm64.tar.gz
+tar -xzf lws-v0.9.0-linux-arm64.tar.gz
 
 # 方式一：环境变量（类似 WLR_BACKENDS=wayland）
 LWS_BACKEND=wayland ./lws/bin/lws
@@ -241,7 +255,7 @@ LWS_BACKEND=wayland ./lws/bin/lws
 `wayland-0` 冲突）：
 
 ```
-Lws 0.8.0 wayland 1080x570
+Lws 0.9.0 wayland 1080x570
 Wayland socket: /run/user/1000/lws-0
 ```
 
@@ -319,8 +333,8 @@ VM 上，只要 `/dev/dri/card*` 可访问且空闲即可直接运行。
 > DRM 后端默认 CPU 软件合成 + dumb buffer；全屏单一顶层 LINEAR dmabuf 会尝试
 > **KMS direct scanout**（导入 dmabuf 为 KMS FB + page flip），失败自动回退 CPU
 > 软件导入。DRM/headless 仍暴露 dmabuf v4 feedback 的 linear RGB 格式；tiled/
-> 压缩/YUV 的软件导入、多输出/热插拔/VT/硬件光标/libinput/libseat 尚未实现，
-> 见[限制](#限制)。
+> 压缩/tiled/其他 YUV 格式的软件导入、多输出/热插拔/VT/硬件光标/libinput/
+> libseat 尚未实现，见[限制](#限制)。
 
 ### Headless（离屏/截图/录屏/CI）
 
@@ -430,9 +444,9 @@ v0.2.0 通过 `libgui.so` 的私有 ABI 在 SurfaceFlinger 里创建 root layer�
 （`make check` 跑 569 项套件）：
 
 - **Android 10 ARM64**（`debian:trixie` + Android NDK r27c）：
-  `make android` → `dist/lws-v0.8.0-android10-arm64.tar.gz`；
+  `make android` → `dist/lws-v0.9.0-android10-arm64.tar.gz`；
 - **Linux ARM64**（`debian:bookworm` + `gcc-aarch64-linux-gnu`，glibc 2.36 基线）：
-  `make linux` → `dist/lws-v0.8.0-linux-arm64.tar.gz`；
+  `make linux` → `dist/lws-v0.9.0-linux-arm64.tar.gz`；
 - **Host x86-64**（测试用）：`make host` → `output/host/lws/`；
 - 两个包都走 `scripts/verify-package.sh`：AArch64 ELF、RUNPATH
   `$ORIGIN/../lib`、非系统 `NEEDED` 全部在 `lib/`、包内无 Java/Android 显示库。
@@ -487,6 +501,10 @@ CI 测试 job 对同一份代码跑四遍完整套件（每次 **569 项检查**
   象限，截图逐点断言并验证 buffer release；
 - headless Lws A 作为父容器：嵌套 Lws B 绑定 A 的 v4 feedback，转发 dmabuf，A
   软件导入后截图四色象限正确；
+- 新增 **YUV/多平面软件导入** 冒烟（`tests/dmabuf-yuv-smoke.sh`）：headless
+  Lws 默认 feedback 12 个 LINEAR 格式；`test-dmabuf-yuv` 校验每个广告格式都能按
+  正确 plane 数创建，NV12 与 YUYV 全屏 buffer 的 BT.601 四色象限截图逐点断言；
+  tiled modifier 的 `create_immed` protocol error 后 Lws 仍存活；
 - 若宿主有 GL/dmabuf 父合成器（weston GL）：再跑一遍嵌套硬件 feedback
   （38 个有效 format/modifier，main device 为 render node），无 GPU 环境干净
   SKIP；
@@ -527,9 +545,11 @@ Wayland、GPU/dmabuf 直通、协议和后端依赖链的设计见
 - **dmabuf 范围与边界**：
   - 嵌套且有 dmabuf 父合成器：顶层与子表面 dmabuf 均直通；多 plane/多 fd 按
     plane 转发；反馈事件透传/合成 v4；父帧回调按 dmabuf 表面分发。
-  - 无 GPU 父合成器（DRM/headless/父不支持）：暴露 v4 feedback 的 linear 32 位
-    RGB 格式并 `mmap` 软件导入；tiled/压缩/YUV dmabuf 不支持软件导入；多 plane
-    dmabuf 仅在 GPU 直通路径支持。
+  - 无 GPU 父合成器（DRM/headless/父不支持）：暴露 v4 feedback 的 12 个
+    LINEAR 格式（4 个 32 位 RGB + YUYV/UYVY + NV12/NV21 + 4 个平面 YUV420/422），
+    以 `mmap` 软件导入（多 plane/独立 fd，BT.601 limited range → CPU canvas）；
+    tiled/压缩与其他 YUV 格式不支持软件导入，会在 `create_immed` 阶段报错，
+    软件导入失败时限频记录 `dmabuf: software import rejected ...` 并回退。
   - 旧客户端（如 `weston-simple-dmabuf-egl`，绑定 v3 并发送
     `DRM_FORMAT_MOD_INVALID`）仍兼容：隐式 modifier 会原样转发给父合成器或尝试
     软件映射；v4 feedback 本身只广告有效显式 modifier。
@@ -539,11 +559,14 @@ Wayland、GPU/dmabuf 直通、协议和后端依赖链的设计见
   - 未实现（P0-2 剩余）：libinput/libseat（仍为直接 open DRM master + 现有
     `/dev/input` evdev/内置 keymap）、多 connector/多输出、热插拔、VT switch
     暂停/恢复、硬件光标平面、每输出旋转/缩放；direct scanout 仅单顶层 XRGB/
-    ARGB 单 plane 线性 dmabuf（多 plane/YUV/tiled 回退 CPU 软件导入，若软件不
-    支持则黑屏/拒绝）；`--screenshot`/`--record` 不包含直接扫描的 GPU 内容。
-  - 未实现（P1/P2）：多 plane/YUV 软件导入与更完整 modifier 校验（P1-1）、
-    GPU/CPU 任意 z 序（P1-2）、GPU 直显捕获合并（P2-1）；`wp_linux_dmabuf_feedback_v1`
-    客户端自定义 tranche 重排（P2-2）判定收益不足、不实现（仅转发父反馈）。
+    ARGB 单 plane 线性 dmabuf（多 plane/YUV 回退 CPU 软件导入；tiled/压缩等
+    软件不支持的格式会拒绝并记录日志）；`--screenshot`/`--record` 不包含直接
+    扫描的 GPU 内容。
+  - 未实现（P1/P2）：P1-1 的 tiled/压缩 modifier 零拷贝与更完整 DRM
+    format/modifier 能力表校验（当前对 LINEAR RGB/YUV 支持，tiled/压缩明确拒绝、
+    记录日志；无驱动硬编码）；GPU/CPU 任意 z 序（P1-2）；GPU 直显捕获合并
+    （P2-1）；`wp_linux_dmabuf_feedback_v1` 客户端自定义 tranche 重排（P2-2）
+    判定收益不足、不实现（仅转发父反馈）。
   - 显式同步边界：`wp_linux_drm_syncobj_v1` 仅对 linux-dmabuf buffer 生效
     （shm 附加同步点返回 `unsupported_buffer`，符合协议）；DRM 设备无 timeline
     syncobj 支持时（容器内 Adreno/msm 渲染节点即如此）全局不广告，客户端使用
