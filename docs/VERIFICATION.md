@@ -1,7 +1,30 @@
-# 验证记录（v0.7.0：P0-1 显式同步 `wp_linux_drm_syncobj_v1`）
+# 验证记录（v0.8.0：P0-2 DRM 独立上屏与 direct scanout，部分完成）
 
-本页记录 Lws **v0.7.0** 的构建与测试证据。v0.7.0 在 v0.6.0 的 dmabuf v4 /
-feedback / 父容器基础上新增 **P0-1 显式同步**，并保留全部既有能力。
+本页记录 Lws **v0.8.0** 的构建与测试证据。v0.8.0 在 v0.7.0 的 P0-1 显式同步
+基础上，为 DRM/KMS 后端增加全屏顶层 LINEAR dmabuf 的 **direct scanout** 与
+CPU 回退；同时保留全部既有能力。**P0-2 未全部完成**：libinput/libseat、多输出/
+热插拔、VT switch、硬件光标平面尚未实现（见下）。
+
+**v0.8.0 新增**：
+
+- DRM 后端 `scanout_dmabufs`：单一全屏顶层 dmabuf（无 CPU 内容/子表面/多窗口）
+  时，`drmPrimeFDToHandle` + `drmModeAddFB2` 创建 KMS FB，`drmModePageFlip`
+  直接上屏；page flip 完成释放旧 buffer、signal release point、驱动
+  `lws_gpu_frame_done`；显式同步 acquire 在导入前等待。
+- 任一步失败（memfd/不可导入 dmabuf、FB 创建失败、page flip 失败、几何不匹配）
+  时自动回退 `lws_surface_fallback_software()` + CPU 合成；CPU flip 会 retire
+  正在扫描的 direct buffer，避免黑屏/UAF。
+- QEMU virtio-gpu VM 实测：1024x768 **XRGB8888** virtio-gpu dmabuf 直扫成功；
+  memfd dmabuf 记录 `direct scanout unavailable: cannot import dmabuf` 并回退
+  CPU，客户端 buffer 被 release；ARGB8888 virtio dmabuf 的 page flip 被 KMS
+  拒绝，同样走回退且正常显示。
+- 新增 `tests/test_dmabuf_direct.c`、`tests/drm-scanout-smoke.sh`、
+  `scripts/drm-standalone-test.sh`；`scripts/drm-vm-test.sh` 在 DRM VM 中串联
+  `drm syncobj smoke` + `drm scanout smoke` + 原有 atomic/page flip/截图。
+- 仍保留 v0.7.0 P0-1 显式同步与 v0.6.0 dmabuf v4/feedback/父容器能力。
+
+**v0.7.0（历史）**：P0-1 显式同步。**v0.6.0（历史）**：dmabuf v4 feedback、
+完整 dmabuf / 父链 / headless 软件父容器。以下保留历史数据。
 
 **v0.7.0 新增**：
 
@@ -47,18 +70,18 @@ Java；Android 10 包仍是标准无 root Wayland 合成器。
 
 - 工作流：[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
 - **Android 10 ARM64 包**（`debian:trixie` + NDK r27c）：
-  `make android` → `dist/lws-v0.7.0-android10-arm64.tar.gz`
+  `make android` → `dist/lws-v0.8.0-android10-arm64.tar.gz`
 - **Linux ARM64 包**（`debian:bookworm` + `gcc-aarch64-linux-gnu`，glibc 2.36 基线）：
-  `make linux` → `dist/lws-v0.7.0-linux-arm64.tar.gz`
+  `make linux` → `dist/lws-v0.8.0-linux-arm64.tar.gz`
 - 包结构不变：`lws/bin/lws`（RUNPATH `$ORIGIN/../lib`）+ `lws/lib/{liblws.so,
   libwayland-server.so, libwayland-client.so, libdrm.so*, libffi.so*}`；
   无 Android 显示库/Java。两个 build job 运行
   [`scripts/verify-package.sh`](../scripts/verify-package.sh)。
-- v0.4.0/0.4.1/0.5.0/0.6.0/0.7.0 新增协议/代码都在 `liblws.so` 内，不增加外部依赖；新 XML 来自
+- v0.4.0/0.4.1/0.5.0/0.6.0/0.7.0/0.8.0 新增协议/代码都在 `liblws.so` 内，不增加外部依赖；新 XML 来自
   wayland-protocols（MIT，`protocols/COPYING-wayland-protocols`）；核心
   `wl_data_device_manager` 来自 `third_party/wayland/wayland.xml`。
 
-当前发布：[v0.7.0](https://github.com/KDJCPM/Lws/releases/tag/v0.7.0)（SHA 见文末）。
+当前发布：[v0.8.0](https://github.com/KDJCPM/Lws/releases/tag/v0.8.0)（SHA 见文末）。
 
 ## v0.6.0 目标与实现（dmabuf v4 feedback + 父容器）
 
@@ -183,6 +206,65 @@ tiled/压缩/YUV 或多 plane 软件导入；GPU 子表面恒在 CPU canvas 之�
 `--screenshot`/`--record` 包含软件导入 dmabuf，但不包含父合成器直接显示的 GPU
 画面。`weston-simple-dmabuf-egl` 的隐式 modifier 兼容路径会原样转发给父
 合成器；v4 feedback 本身绝不广告 INVALID modifier。
+
+## v0.8.0：P0-2 DRM direct scanout / 回退验证
+
+环境：aarch64 容器无可用 KMS card（仅 Adreno renderD128，无 syncobj）；真实
+DRM/KMS 验证在 QEMU virtio-gpu VM（`scripts/drm-vm-test.sh`）中完成。
+
+**QEMU virtio-gpu VM**（`tests/drm-scanout-smoke.sh` + `tests/drm-syncobj-smoke.sh`）：
+
+```
+=== DRM VM: syncobj smoke ===
+... basic/repeat/destroy-timeline + 8 protocol errors + A->B chain ...
+drm syncobj smoke: PASS ...
+drm syncobj smoke: PASS chain ...
+=== DRM VM: scanout smoke ===
+SCANOUT_EXIT=0
+== drm scanout smoke ==
+-- direct scanout (virtio-gpu dmabuf)
+dmabuf-direct-test: READY mode=virtio-gpu released=0
+-- CPU fallback (memfd dmabuf, KMS cannot import)
+dmabuf-direct-test: READY mode=memfd released=1
+drm scanout smoke: PASS (direct KMS scanout + CPU fallback; screenshot 31707 bytes)
+=== DRM VM: lws ===
+... atomic modeset, page flip, LWS_EXIT=0, /tmp/drm.png 31707 bytes ...
+DRM VM test: PASS (atomic/legacy modeset + page flip + screenshot + clean exit + syncobj smoke + scanout smoke)
+```
+
+说明：direct 客户端 `released=0` 是因为严格语义下 buffer 仍在 primary plane
+扫描，直到被替换/退出才 release（backend 持有引用并 signal release point）；
+fallback 客户端 `released=1` 证明软件导入后按预期释放。Lws 日志包含
+`direct scanout: 1024x768 format 0x34325258 ...` 和
+`direct scanout unavailable: cannot import dmabuf ...; falling back to CPU
+composition`；VM 内核日志无 virtio-gpu 错误。ARGB8888 尝试被 page flip EINVAL
+拒绝后回退 CPU（额外覆盖失败回退），随后 XRGB8888 直扫成功。之后常规 DRM Lws
+仍取得 master、atomic modeset、page flip、退出截图 31,707 字节。
+
+**Host 回归（v0.8.0 改动后）**：
+
+| 测试 | 结果 |
+|---|---|
+| `tests/run-tests.sh host` | **569 PASS** |
+| `tests/protocol-smoke.sh` | **25 interfaces PASS** |
+| `tests/compat-smoke.sh` | PASS |
+| `tests/dmabuf-feedback-smoke.sh` | PASS |
+| `scripts/gpu-vkmark-test.sh`（Adreno 829） | PASS，**14348 FPS** |
+| `scripts/gpu-chain-test.sh`（weston→A→B→vkmark） | PASS，Adreno 829，6364 FPS；overview/restore 正常 |
+| `scripts/drm-vm-test.sh` | PASS，含 syncobj smoke + scanout smoke |
+
+**P0-2 未完成项（如实记录，不宣称 P0 全部完成）**：
+
+- 未采用 libinput/libseat：仍为直接 open DRM card + `drmSetMaster` + 现有
+  `/dev/input` evdev/内置 US keymap；无 logind/seat 集成。
+- 仅单 connector/单 CRTC/单输出；无多输出枚举、无热插拔监控。
+- 无 VT switch 暂停/恢复（DRM master 丢失不自动重新获取）。
+- 无硬件光标平面；direct scanout 期间软件光标不显示。
+- 无每输出独立缩放/旋转；无 EGL/GL 合成器；多窗口/遮挡/overview 仍走 CPU。
+- 未在真实独立 GPU 上做 vkmark 全屏直扫帧率对比（容器无 card 节点）；VM 只
+  验证了直扫路径与回退正确性，无 GPU 合成帧率对照。
+- P1-1（多 plane/YUV 软件导入、modifier 校验）、P1-2（任意 GPU/CPU z 序）、
+  P2-1（GPU 直显捕获合并）未实现；P2-2 判定收益不足，不实现（仅转发父反馈）。
 
 ## v0.7.0：P0-1 显式同步验证
 
@@ -561,12 +643,15 @@ DRM backend 未改动；v0.4.1 CI 会重新运行该 job。
 - `--screenshot`/`--record` 不包含父合成器直接显示的 GPU 画面；GPU 验证使用
   父合成器截图（`weston --debug` + `weston-screenshooter`）。
 
-## 未实现/限制（v0.7.0）
+## 未实现/限制（v0.8.0）
 
-- DRM/headless 后端仍为 CPU 软件合成（dumb + wl_shm）；dmabuf 为 linear RGB
-  软件导入，无直接 scanout；tiled/压缩/YUV 与多 plane dmabuf 不能软件导入。
-  screencopy 只捕获 CPU canvas（含软件导入 dmabuf）；父合成器直接显示的 GPU
-  dmabuf 不在截图/录屏中。
+- DRM/headless 默认 CPU 软件合成（dumb + wl_shm）；dmabuf 为 linear RGB 软件
+  导入。DRM 后端对单一全屏顶层 LINEAR dmabuf 尝试 KMS direct scanout，失败回退
+  CPU；tiled/压缩/YUV 与多 plane dmabuf 不能软件导入（P1-1 未实现）。screencopy
+  只捕获 CPU canvas（含软件导入 dmabuf）；父合成器直接显示与 DRM 直扫的 GPU
+  dmabuf 不在截图/录屏中（P2-1 未实现）。
+- P0-2 剩余：libinput/libseat、多输出/connector、热插拔、VT switch、硬件光标
+  平面、每输出缩放/旋转；无 EGL/GL 合成器，多窗口/遮挡/overview 走 CPU。
 - 硬件 dmabuf 直通仅嵌套后端 + dmabuf v3/v4 父合成器；支持顶层/子表面、
   多 plane/多 fd、v4 feedback；dmabuf 子表面无 CPU 回退、无客户端 tranche 重排；
   GPU 子表面恒在 CPU canvas 之上。

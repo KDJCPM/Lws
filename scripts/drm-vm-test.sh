@@ -47,6 +47,13 @@ if [ -x "$ROOT_DIR/output/host/test-drm-syncobj" ] &&
   cp "$ROOT_DIR/tests/drm-syncobj-smoke.sh" "$ROOT/tests/drm-syncobj-smoke.sh"
   SYNC_SMOKE=1
 fi
+SCANOUT_SMOKE=""
+if [ -x "$ROOT_DIR/output/host/test-dmabuf-direct" ] &&
+   [ -f "$ROOT_DIR/tests/drm-scanout-smoke.sh" ]; then
+  cp "$ROOT_DIR/output/host/test-dmabuf-direct" "$ROOT/test-dmabuf-direct"
+  cp "$ROOT_DIR/tests/drm-scanout-smoke.sh" "$ROOT/tests/drm-scanout-smoke.sh"
+  SCANOUT_SMOKE=1
+fi
 
 if [ "$ARCH" = x86_64 ]; then
   mkdir -p "$ROOT/lib64" "$ROOT/lib/x86_64-linux-gnu"
@@ -112,6 +119,14 @@ unset LD_LIBRARY_PATH
 echo "SYNC_EXIT=\$SYNC_EXIT"
 /bin/busybox cat /tmp/sync-smoke.log
 }
+${SCANOUT_SMOKE:+echo "=== DRM VM: scanout smoke ==="
+export LD_LIBRARY_PATH=/lws/lib
+/bin/sh /tests/drm-scanout-smoke.sh /lws/bin/lws /test-dmabuf-direct /dev/dri/card0 1024x768 /tmp/scanout >/tmp/scanout-smoke.log 2>&1
+SCANOUT_EXIT=\$?
+unset LD_LIBRARY_PATH
+echo "SCANOUT_EXIT=\$SCANOUT_EXIT"
+/bin/busybox cat /tmp/scanout-smoke.log
+}
 echo "=== DRM VM: lws ==="
 /lws/bin/lws --drm-device /dev/dri/card0 --drm-mode 1024x768 --exit-after 4 --runtime-dir /tmp/lws-0 --socket wayland-0 --screenshot /tmp/drm.png -v
 echo "LWS_EXIT=\$?"
@@ -154,4 +169,14 @@ if [ -n "$SYNC_SMOKE" ]; then
     echo "DRM VM test: explicit-sync smoke did not report PASS" >&2; exit 1;
   }
 fi
-echo "DRM VM test: PASS (atomic/legacy modeset + page flip + screenshot + clean exit${SYNC_SMOKE:+ + syncobj smoke})"
+if [ -n "$SCANOUT_SMOKE" ]; then
+  if ! grep -q 'SCANOUT_EXIT=0' "$LOG"; then
+    echo "DRM VM test: direct-scanout/fallback smoke failed" >&2
+    grep -A40 'scanout smoke' "$LOG" || true
+    exit 1
+  fi
+  grep -q 'drm scanout smoke: PASS' "$LOG" || {
+    echo "DRM VM test: scanout smoke did not report PASS" >&2; exit 1;
+  }
+fi
+echo "DRM VM test: PASS (atomic/legacy modeset + page flip + screenshot + clean exit${SYNC_SMOKE:+ + syncobj smoke}${SCANOUT_SMOKE:+ + scanout smoke})"

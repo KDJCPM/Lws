@@ -325,6 +325,24 @@ static bool surface_import_dmabuf_software(struct lws_surface *surface,
 
 /* ---- public surface API --------------------------------------------------- */
 
+bool lws_surface_fallback_software(struct lws_surface *surface) {
+  if (!surface || surface->destroyed || !surface->dmabuf)
+    return false;
+  struct lws_dmabuf_buffer *dmabuf = surface->dmabuf;
+  struct lws_sync_commit *sc = lws_syncobj_surface_commit_ref(surface);
+  if (sc)
+    (void)lws_sync_commit_wait_acquire(sc, 2000000000LL);
+  bool ok = surface_import_dmabuf_software(surface, dmabuf);
+  if (sc) {
+    (void)lws_sync_commit_signal_release(sc);
+    lws_sync_commit_unref(sc);
+  }
+  lws_dmabuf_surface_clear(surface);
+  if (ok)
+    surface->has_content = true;
+  return ok;
+}
+
 bool lws_surface_copy_buffer(struct lws_surface *surface,
                              struct wl_resource *buffer) {
   if (!surface || surface->destroyed || !buffer)
@@ -500,10 +518,12 @@ void lws_surface_commit(struct lws_surface *surface) {
     struct lws_dmabuf_buffer *dmabuf =
         buffer ? lws_dmabuf_from_resource(buffer) : NULL;
     if (dmabuf) {
-      if (lws->backend && lws->backend->sync_dmabufs) {
-        /* GPU memory: forward it to the display backend; no CPU copy and no
-         * immediate release (the backend releases it when the parent/scanout
-         * is done). */
+      if (lws->backend &&
+          (lws->backend->sync_dmabufs || lws->backend->scanout_dmabufs)) {
+        /* GPU memory: forward it to the display backend (nested parent GPU
+         * subsurface or DRM direct scanout); no CPU copy and no immediate
+         * release. A DRM backend that cannot scan out falls back to
+         * lws_surface_fallback_software() during repaint. */
         lws_dmabuf_surface_set(surface, dmabuf);
         lws_surface_clear_image(surface);
       } else {

@@ -1,6 +1,6 @@
 # Standard display backends
 
-Lws v0.7.0 is a standard Wayland compositor. It has no SurfaceFlinger/libgui
+Lws v0.8.0 is a standard Wayland compositor. It has no SurfaceFlinger/libgui
 code, does not require root, and never stops Android services. Display output
 comes from one of three backends selected with `--backend` (or `LWS_BACKEND`).
 On top of the backends Lws exposes a set of standard protocols; in nested mode
@@ -326,6 +326,63 @@ single-plane dmabuf into the CPU canvas:
   tranche reordering (parent feedback is forwarded as-is). Explicit sync is
   implemented in `src/syncobj.c` (see the next section).
 
+## DRM/KMS direct scanout (P0-2, partial)
+
+The DRM backend (`src/drm.c`) has always been a standalone KMS compositor:
+it opens `--drm-device`, takes DRM master, picks the first connected
+connector/CRTC, performs an atomic modeset (legacy `drmModeSetCrtc` fallback)
+and page-flips two XRGB8888 dumb buffers while compositing on the CPU. v0.8.0
+adds an optional zero-copy path for a **single fullscreen top-level LINEAR
+dmabuf**:
+
+1. `lws_repaint_now()` collects visible dmabuf surfaces as for nested GPU
+   pass-through. With a backend `scanout_dmabufs` hook (DRM only), it offers
+   direct scanout when there is exactly one view, it covers the whole output,
+   there is no CPU content, and the view belongs to the top-level surface
+   itself (no shm underlay/children).
+2. `drm_scanout_dmabufs()` waits the acquire point if the surface has explicit
+   sync, then imports the first plane with `drmPrimeFDToHandle()` on the KMS
+   fd, creates a KMS framebuffer (`drmModeAddFB2` for LINEAR, or
+   `drmModeAddFB2WithModifiers` for explicit modifiers) and queues
+   `drmModePageFlip(..., DRM_MODE_FLIP_EVENT)`. The buffer gets a backend
+   reference; the flip completion releases the previous buffer, signals its
+   release timeline point, calls `lws_gpu_frame_done()` (frame callbacks +
+   presentation) and releases the old dmabuf.
+3. If the fd cannot be imported (e.g. an anonymous memfd, or a driver that
+   cannot scan out the imported buffer), the FB cannot be created, the page
+   flip fails, or the geometry/plane layout does not qualify, the backend
+   returns false. The compositor then calls `lws_surface_fallback_software()`
+   (software import of the linear RGB buffer, explicit-sync wait/signal,
+   client buffer release) and presents the CPU canvas through the normal
+   dumb-buffer page flip. A direct buffer is retired automatically when a CPU
+   frame is queued; if a page flip fails, the CPU fallback still reaches the
+   panel (no black screen).
+4. Direct scanout is only active for the single fullscreen top-level case.
+   Multi-window, overview/recent-tasks, CPU/shmsub-surface content, unsupported
+   formats/modifiers, and tiled/YUV/multi-plane buffers go through the CPU
+   fallback (multi-plane/YUV software import is P1-1 and not implemented yet).
+   The software cursor is not shown while a direct-scanout buffer is scanning
+   out (no hardware cursor plane yet), and CPU `--screenshot`/`--record` do not
+   include the directly scanned buffer (P2-1).
+
+Verified in the QEMU virtio-gpu VM by `tests/drm-scanout-smoke.sh` (run from
+`scripts/drm-vm-test.sh`): a 1024x768 XRGB8888 dmabuf allocated with
+`VIRTGPU_RESOURCE_CREATE` from `card0` is imported and directly scanned out
+(`direct scanout:` in the Lws log, page-flip event drives frame release),
+while a memfd "dmabuf" logs `direct scanout unavailable: cannot import dmabuf`
+and is displayed through the CPU fallback with a client buffer release. The
+ARGB8888 variant fell back to CPU (KMS page flip rejected it) and still
+displayed, exercising the fallback path. Real-GPU vkmark standalone direct
+scanout could not be tested in this container (no free KMS card with Adreno);
+that acceptance item remains unverified here.
+
+**Not implemented in P0-2 (documented gaps):** libinput/libseat (direct DRM
+master + existing `/dev/input` evdev/keymap are used instead; no logind/seat
+integration), multi-connector/multi-output, hotplug, VT switch pause/resume,
+hardware cursor plane, per-output rotation/scaling, and direct scanout for
+multi-plane/YUV/tiled buffers. The compositor remains a single-output,
+single-window fullscreen model.
+
 ## Explicit synchronization (`wp_linux_drm_syncobj_v1`)
 
 Implemented in `src/syncobj.c`; protocol XML is `protocols/linux-drm-syncobj-v1.xml`
@@ -514,12 +571,17 @@ bin/lws
   (via the parent compositor).
 - **GPU/dmabuf scope**: hardware pass-through needs the nested backend and a
   parent with dmabuf v3/v4 + subcompositor; top-level and subsurface dmabufs,
-  multi-plane/multi-fd and v4 feedback are supported. DRM/headless expose only
-  the linear-RGB software import path. Explicit sync (`wp_linux_drm_syncobj_v1`)
-  requires a DRM device with timeline syncobj support (or a parent exposing the
-  protocol); it is not advertised on devices without it, and is supported only
-  for linux-dmabuf buffers. No direct scan-out, no tiled/compressed/YUV software
-  import; CPU screenshots exclude parent-displayed GPU content.
+  multi-plane/multi-fd and v4 feedback are supported. DRM/headless expose the
+  linear-RGB software import path; DRM additionally tries direct KMS scanout
+  for a single fullscreen top-level LINEAR dmabuf and falls back to CPU.
+  Explicit sync (`wp_linux_drm_syncobj_v1`) requires a DRM device with timeline
+  syncobj support (or a parent exposing the protocol); it is not advertised on
+  devices without it, and is supported only for linux-dmabuf buffers. No
+  tiled/compressed/YUV software import yet; CPU screenshots exclude
+  parent-displayed and direct-scanned GPU content.
+- **Standalone DRM gaps**: libinput/libseat, multi-output/multi-connector,
+  hotplug, VT switch, hardware cursor plane, per-output transform; direct
+  scanout only covers the single fullscreen top-level case.
 - **DRM driver differences**: dumb buffers, atomic KMS and page flip support
   varies on Android msm/vendor kernels. Lws uses standard libdrm APIs and logs
   each step; unsupported dumb buffers or atomic are reported (legacy fallback

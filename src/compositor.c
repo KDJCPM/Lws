@@ -196,9 +196,27 @@ void lws_repaint_now(struct lws *lws) {
       break;
     }
   }
+  bool direct_backend = lws->backend && lws->backend->scanout_dmabufs;
   bool need_cpu = !visible || !visible->dmabuf || has_cpu_child;
   if (full_cover)
     need_cpu = false;
+  if (direct_backend) {
+    /* Direct KMS scanout is only possible for a single fullscreen top-level
+     * dmabuf with no CPU content. Anything else falls back to software import
+     * and CPU composition. */
+    bool eligible = visible && nviews == 1 && full_cover && !has_cpu_child &&
+                    visible->dmabuf == views[0].buffer &&
+                    visible->parent == NULL;
+    if (eligible &&
+        lws->backend->scanout_dmabufs(lws->backend, views, nviews)) {
+      lws->frames++;
+      return;
+    }
+    for (size_t i = 0; i < nviews; i++)
+      if (views[i].surface)
+        (void)lws_surface_fallback_software(views[i].surface);
+    need_cpu = true;
+  }
   bool sync_ok = true;
   if (lws->backend && lws->backend->sync_dmabufs)
     sync_ok = lws->backend->sync_dmabufs(lws->backend,

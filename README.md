@@ -23,8 +23,20 @@ Lws **不要求 root**，不会停止 SurfaceFlinger/composer，也不依赖 And
 
 仓库：<https://github.com/KDJCPM/Lws>  
 作者：<https://github.com/KDJCPM>  
-发布：[v0.7.0](https://github.com/KDJCPM/Lws/releases/tag/v0.7.0) · CI：[Actions](https://github.com/KDJCPM/Lws/actions)
+发布：[v0.8.0](https://github.com/KDJCPM/Lws/releases/tag/v0.8.0) · CI：[Actions](https://github.com/KDJCPM/Lws/actions)
 
+> **v0.8.0 — P0-2 DRM 独立上屏与 direct scanout（部分完成）**：DRM/KMS 后端在
+> 全屏单一顶层 dmabuf 时尝试 KMS direct scanout：`drmPrimeFDToHandle` →
+> `drmModeAddFB2`（LINEAR，XRGB8888/ARGB8888 等单 plane 格式）→
+> `drmModePageFlip` 直接上屏，page flip 完成驱动 `lws_gpu_frame_done` 与客户端
+> buffer release；失败（如 memfd/非 KMS 可导入 dmabuf）时自动回退软件导入 +
+> CPU 合成，不黑屏。显式同步点可在 direct scanout 上等待 acquire / signal
+> release。QEMU virtio-gpu VM 已验证：virtio-gpu XRGB8888 dmabuf 直扫成功
+> （`direct scanout:`），memfd dmabuf 回退 CPU 且 buffer 被 release，随后 DRM
+> Lws 仍正常 atomic/page flip/退出。**仍未实现 P0-2 的 libinput/libseat、
+> 多输出/热插拔、VT switch、硬件光标平面与多 connector 枚举**（见限制），
+> P1/P2 尚未开始；不宣称“P0 全部完成”。
+>
 > **v0.7.0 — P0-1 显式同步**：新增 `wp_linux_drm_syncobj_v1`（v1）：
 > `import_timeline`、`get_surface`、acquire/release timeline point；支持
 > dmabuf 上的 wait/signal、timeline/surface 销毁与 inert 语义、完整 protocol
@@ -213,7 +225,7 @@ bin/lws
 
 ```sh
 # 解压 Linux ARM64 或 Android 10 ARM64 包
-tar -xzf lws-v0.7.0-linux-arm64.tar.gz
+tar -xzf lws-v0.8.0-linux-arm64.tar.gz
 
 # 方式一：环境变量（类似 WLR_BACKENDS=wayland）
 LWS_BACKEND=wayland ./lws/bin/lws
@@ -229,7 +241,7 @@ LWS_BACKEND=wayland ./lws/bin/lws
 `wayland-0` 冲突）：
 
 ```
-Lws 0.7.0 wayland 1080x570
+Lws 0.8.0 wayland 1080x570
 Wayland socket: /run/user/1000/lws-0
 ```
 
@@ -303,11 +315,11 @@ VM 上，只要 `/dev/dri/card*` 可访问且空闲即可直接运行。
 `--size` 在 DRM 后端被忽略（尺寸由 KMS mode 决定）。`--drm-mode` 支持 `WxH` 或
 `WxH@R`；不指定时使用 connector 的 preferred mode。
 
-> 硬件 GPU 直通（零拷贝）目前只在**嵌套 Wayland** 后端、且父合成器支持 dmabuf
-> 时启用（复用父合成器的 GPU 导入与显示）。DRM 后端仍是 CPU 软件合成 + dumb
-> buffer；DRM/headless 会暴露 dmabuf v4 feedback 的 linear RGB 格式并软件导入
-> 到 CPU canvas（不支持 tiled/压缩/YUV dmabuf）；客户端仍可使用 LINEAR dmabuf
-> 并让 Lws 作嵌套父容器。直接 DRM 上的 GPU 渲染/直扫（direct scanout）尚未实现，
+> 嵌套 GPU 直通（零拷贝）在**嵌套 Wayland** 后端、父合成器支持 dmabuf 时启用。
+> DRM 后端默认 CPU 软件合成 + dumb buffer；全屏单一顶层 LINEAR dmabuf 会尝试
+> **KMS direct scanout**（导入 dmabuf 为 KMS FB + page flip），失败自动回退 CPU
+> 软件导入。DRM/headless 仍暴露 dmabuf v4 feedback 的 linear RGB 格式；tiled/
+> 压缩/YUV 的软件导入、多输出/热插拔/VT/硬件光标/libinput/libseat 尚未实现，
 > 见[限制](#限制)。
 
 ### Headless（离屏/截图/录屏/CI）
@@ -418,9 +430,9 @@ v0.2.0 通过 `libgui.so` 的私有 ABI 在 SurfaceFlinger 里创建 root layer�
 （`make check` 跑 569 项套件）：
 
 - **Android 10 ARM64**（`debian:trixie` + Android NDK r27c）：
-  `make android` → `dist/lws-v0.7.0-android10-arm64.tar.gz`；
+  `make android` → `dist/lws-v0.8.0-android10-arm64.tar.gz`；
 - **Linux ARM64**（`debian:bookworm` + `gcc-aarch64-linux-gnu`，glibc 2.36 基线）：
-  `make linux` → `dist/lws-v0.7.0-linux-arm64.tar.gz`；
+  `make linux` → `dist/lws-v0.8.0-linux-arm64.tar.gz`；
 - **Host x86-64**（测试用）：`make host` → `output/host/lws/`；
 - 两个包都走 `scripts/verify-package.sh`：AArch64 ELF、RUNPATH
   `$ORIGIN/../lib`、非系统 `NEEDED` 全部在 `lib/`、包内无 Java/Android 显示库。
@@ -505,10 +517,13 @@ Wayland、GPU/dmabuf 直通、协议和后端依赖链的设计见
 
 ## 限制
 
-- **软件合成**：DRM/headless 后端使用 CPU canvas + dumb buffer；shm 客户端与
-  Lws 自身 UI（最近任务、光标、时钟）也始终是 CPU 合成；高分辨率高刷新率和大面积
-  动画会很吃 CPU。只有嵌套模式下、父合成器支持 dmabuf 时，客户端 dmabuf 画面才
-  绕过 CPU 合成。没有硬件光标平面/overlay，没有 EGL/GL 合成器。
+- **软件合成与 DRM direct scanout**：DRM/headless 默认使用 CPU canvas +
+  dumb buffer；shm 客户端与 Lws 自身 UI（最近任务、光标、时钟）是 CPU 合成。
+  DRM 后端仅在**全屏单一顶层 LINEAR dmabuf**（无 CPU 内容、无子表面、无多窗口）
+  时尝试 KMS direct scanout；导入/建 FB/page flip 任一失败都回退 CPU 软件导入。
+  多窗口/遮挡/overview、嵌套父链 GPU 内容仍按各自路径；没有 EGL/GL 合成器、
+  没有硬件光标平面/overlay。direct scanout 期间软件光标不会显示，CPU
+  `--screenshot` 也不含直扫内容（P2-1）。
 - **dmabuf 范围与边界**：
   - 嵌套且有 dmabuf 父合成器：顶层与子表面 dmabuf 均直通；多 plane/多 fd 按
     plane 转发；反馈事件透传/合成 v4；父帧回调按 dmabuf 表面分发。
@@ -521,10 +536,14 @@ Wayland、GPU/dmabuf 直通、协议和后端依赖链的设计见
   - 若某个 dmabuf 子表面覆盖整个 output，Lws 可跳过被完全遮挡的 CPU underlay；
     CPU 内容绘制在 GPU 子表面**之上**的任意叠放顺序不支持（GPU 子表面始终位于
     Lws CPU canvas 之上）。
-  - 未实现：直接 DRM scanout、`wp_linux_dmabuf_feedback_v1` 的客户端自定义
-    tranche 重排（仅转发父反馈）、dmabuf 子表面的 CPU 合成回退。`--screenshot`
-    /`--record` 不包含父合成器直接显示的 GPU 内容；headless 软件导入的 dmabuf
-    属于 CPU canvas，会被截图。
+  - 未实现（P0-2 剩余）：libinput/libseat（仍为直接 open DRM master + 现有
+    `/dev/input` evdev/内置 keymap）、多 connector/多输出、热插拔、VT switch
+    暂停/恢复、硬件光标平面、每输出旋转/缩放；direct scanout 仅单顶层 XRGB/
+    ARGB 单 plane 线性 dmabuf（多 plane/YUV/tiled 回退 CPU 软件导入，若软件不
+    支持则黑屏/拒绝）；`--screenshot`/`--record` 不包含直接扫描的 GPU 内容。
+  - 未实现（P1/P2）：多 plane/YUV 软件导入与更完整 modifier 校验（P1-1）、
+    GPU/CPU 任意 z 序（P1-2）、GPU 直显捕获合并（P2-1）；`wp_linux_dmabuf_feedback_v1`
+    客户端自定义 tranche 重排（P2-2）判定收益不足、不实现（仅转发父反馈）。
   - 显式同步边界：`wp_linux_drm_syncobj_v1` 仅对 linux-dmabuf buffer 生效
     （shm 附加同步点返回 `unsupported_buffer`，符合协议）；DRM 设备无 timeline
     syncobj 支持时（容器内 Adreno/msm 渲染节点即如此）全局不广告，客户端使用
