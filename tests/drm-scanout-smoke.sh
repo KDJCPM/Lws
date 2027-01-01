@@ -60,7 +60,7 @@ grep -q 'initial modeset on' "$LOG" || fail "DRM initial modeset missing"
 
 echo "-- direct scanout (virtio-gpu dmabuf)"
 XDG_RUNTIME_DIR="$RT" WAYLAND_DISPLAY=wayland-0 \
-  "$TEST" --virtio-gpu --screencopy --width "$W" --height "$H" >"$OUT/direct.log" 2>&1 &
+  "$TEST" --virtio-gpu --screencopy --control "$OUT/ctl" --width "$W" --height "$H" >"$OUT/direct.log" 2>&1 &
 CPID=$!
 i=0
 while [ $i -lt 100 ]; do
@@ -72,6 +72,8 @@ done
 cat "$OUT/direct.log"
 wait "$CPID" || fail "direct-scanout client failed"
 grep -q 'direct scanout:' "$LOG" || fail "Lws did not use direct scanout for the virtio-gpu dmabuf"
+grep -q 'hardware cursor plane:' "$LOG" || fail "DRM hardware cursor plane was not initialised"
+grep -q 'hardware cursor shown at' "$LOG" || fail "hardware cursor was not shown during direct scanout"
 grep -q 'SCREENCOPY OK mode=virtio-gpu' "$OUT/direct.log" ||
   fail "screencopy did not capture the direct-scanout content"
 if grep -q 'direct scanout unavailable' "$LOG"; then
@@ -106,5 +108,5 @@ APID=""
 if grep -q 'error in client communication' "$LOG"; then
   fail "client protocol error in Lws log"
 fi
-echo "drm scanout smoke: PASS (direct KMS scanout + screencopy merge + CPU fallback; screenshot $(wc -c < "$OUT/shot.png") bytes)"
+echo "drm scanout smoke: PASS (direct KMS scanout + hardware cursor + screencopy merge + CPU fallback; screenshot $(wc -c < "$OUT/shot.png") bytes)"
 exit 0

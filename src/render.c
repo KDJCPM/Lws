@@ -659,6 +659,28 @@ void lws_render_cursor(struct lws *lws) {
   draw_cursor_arrow(&c, lws->pointer_x, lws->pointer_y, scale);
 }
 
+void lws_cursor_bitmap(uint32_t *pixels, int width, int height, int *hot_x,
+                       int *hot_y) {
+  if (!pixels || width <= 0 || height <= 0)
+    return;
+  memset(pixels, 0, (size_t)width * (size_t)height * sizeof(uint32_t));
+  struct lws_canvas c;
+  lws_canvas_init(&c, pixels, width, height, width);
+  int hx = 1, hy = 1;
+  double scale = 1.5;
+  if ((double)hx + 13.0 * scale + 4.0 > width ||
+      (double)hy + 20.0 * scale + 4.0 > height) {
+    scale = 1.0;
+    hx = 0;
+    hy = 0;
+  }
+  draw_cursor_arrow(&c, (double)hx, (double)hy, scale);
+  if (hot_x)
+    *hot_x = hx;
+  if (hot_y)
+    *hot_y = hy;
+}
+
 void lws_render_frame(struct lws *lws) {
   if (!lws || !lws->output.pixels || lws->output.width <= 0 ||
       lws->output.height <= 0)

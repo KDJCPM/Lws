@@ -105,7 +105,10 @@ in `lws_destroy_common()` before destroying the event loop. `main.c` calls
   calls `lws_gpu_frame_done`. On any failure it returns false and the
   compositor runs `lws_surface_fallback_software()` + CPU present (a CPU flip
   retires the direct buffer). The direct scanout hook is only used when a
-  single top-level dmabuf covers the output with no CPU content.
+  single top-level dmabuf covers the output with no CPU content. During direct
+  scanout the DRM backend also drives the hardware cursor plane with a 64x64
+  ARGB arrow bitmap (`drmModeSetCursor2`/`drmModeMoveCursor`); it is hidden on
+  CPU present/overview/pause and the canvas software cursor is used otherwise.
 - Nested: `fd` is the parent Wayland connection; the callback dispatches parent
   events in the same `wl_event_loop`; `present` commits a free shm buffer or
   stages the frame until `wl_buffer.release`; input listeners call
@@ -227,7 +230,9 @@ Adreno/msm render node lacks timeline syncobj and SKIPs): basic acquire wait +
 release, repeat import, timeline destruction, 8 protocol-error cases and a
 headless Lws A → nested Lws B parent-forwarding chain.
 `tests/drm-scanout-smoke.sh` also runs in that VM: a fullscreen virtio-gpu
-XRGB8888 dmabuf must trigger `direct scanout:` and page-flip release; a memfd
+XRGB8888 dmabuf must trigger `direct scanout:` and page-flip release; a control
+`move` must make Lws show the hardware cursor plane (`hardware cursor shown at`
+in verbose logs); a memfd
 dmabuf must log `direct scanout unavailable` and fall back to software import,
 release the client buffer, and keep the DRM output working. Both clients also
 request `wlr-screencopy` and assert the BT.601-style red/green/blue/white
@@ -290,7 +295,8 @@ CRTC. Explicit sync (`wp_linux_drm_syncobj_v1`) is advertised only when the
 DRM device supports timeline syncobj (or a parent exposes it) and supports
 linux-dmabuf only. DRM direct scanout covers only a single fullscreen top-level
 LINEAR dmabuf; libinput/libseat, multi-output, hotplug, VT switch, hardware
-cursor and per-output transform are not implemented (P0-2 gaps). P1-1 software
+cursor (CPU mode still uses the software canvas cursor) and per-output transform
+are not implemented (P0-2 gaps). P1-1 software
 import covers linear RGB + linear YUV (packed/semi-planar/planar 4:2:0/4:2:2);
 tiled/compressed/4:4:4 formats are rejected with a log, not imported or
 zero-copy composited. P1-2 arbitrary GPU/CPU z-order and P2-1 GPU capture are
