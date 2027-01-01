@@ -1293,6 +1293,16 @@ static bool drm_scanout_dmabufs(struct lws_backend *backend,
   return true;
 }
 
+static void drm_capture_prepare(struct lws_backend *backend) {
+  struct drm_state *st = backend ? backend->ctx : NULL;
+  if (!st || st->magic != DRM_STATE_MAGIC || !st->lws || st->lws->overview)
+    return;
+  if (st->direct.active && st->direct.surface && st->direct.dmabuf &&
+      st->lws->active &&
+      st->lws->active->surface == st->direct.surface)
+    (void)lws_surface_capture_direct(st->direct.surface);
+}
+
 static void drm_dmabuf_surface_gone(struct lws_backend *backend,
                                     struct lws_surface *surface) {
   struct drm_state *st = backend ? backend->ctx : NULL;
@@ -1776,6 +1786,7 @@ bool lws_drm_backend_open(struct lws_backend *backend,
   backend->present = drm_present;
   backend->destroy = drm_destroy;
   backend->scanout_dmabufs = drm_scanout_dmabufs;
+  backend->capture_prepare = drm_capture_prepare;
   backend->dmabuf_surface_gone = drm_dmabuf_surface_gone;
   ok = true;
 

@@ -88,7 +88,8 @@ root check, and no stopping of SurfaceFlinger or Android services.
 `dmabuf_supported/dmabuf_formats/dmabuf_format_count/dmabuf_feedback`,
 `sync_dmabufs(views,count)` (reconcile all visible dmabuf surfaces as parent GPU
 subsurfaces), `scanout_dmabufs(views,count)` (DRM direct KMS scanout attempt),
-`dmabuf_surface_gone(surface)` and `syncobj_parent_supported` (parent exposes
+`dmabuf_surface_gone(surface)`, `capture_prepare()` (materialize DRM direct
+scanout for capture) and `syncobj_parent_supported` (parent exposes
 `wp_linux_drm_syncobj_v1`).
 `compositor.c` stores it, calls `attach(backend, lws)` after the
 seat/input/listen sockets exist and before the first frame, and calls `detach()`
@@ -228,7 +229,16 @@ headless Lws A → nested Lws B parent-forwarding chain.
 `tests/drm-scanout-smoke.sh` also runs in that VM: a fullscreen virtio-gpu
 XRGB8888 dmabuf must trigger `direct scanout:` and page-flip release; a memfd
 dmabuf must log `direct scanout unavailable` and fall back to software import,
-release the client buffer, and keep the DRM output working.
+release the client buffer, and keep the DRM output working. Both clients also
+request `wlr-screencopy` and assert the BT.601-style red/green/blue/white
+quadrants (`SCREENCOPY OK`), covering the direct-scanout capture merge and the
+CPU-fallback capture path.
+Capture of DRM direct scanout: `lws_capture_screenshot()` and
+`wlr-screencopy`'s `copy_frame()` call `backend->capture_prepare()` before
+composing; the DRM backend re-imports the active direct LINEAR dmabuf into its
+surface image without releasing it, so the captured pixels match the visible
+output. `--record` and parent-displayed nested GPU content still exclude direct
+GPU frames.
 `tests/dmabuf-yuv-smoke.sh` runs in the host test job: headless Lws advertises 12
 LINEAR software formats; every advertised format must be accepted with the right
 plane count (NV12/NV21 2 planes, YUV420/422 3 planes, packed 1 plane); NV12 and

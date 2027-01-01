@@ -537,6 +537,15 @@ bool lws_surface_fallback_software(struct lws_surface *surface) {
   return ok;
 }
 
+bool lws_surface_capture_direct(struct lws_surface *surface) {
+  if (!surface || surface->destroyed || !surface->dmabuf)
+    return false;
+  bool ok = surface_import_dmabuf_software(surface, surface->dmabuf);
+  if (ok)
+    surface->has_content = true;
+  return ok;
+}
+
 bool lws_surface_copy_buffer(struct lws_surface *surface,
                              struct wl_resource *buffer) {
   if (!surface || surface->destroyed || !buffer)

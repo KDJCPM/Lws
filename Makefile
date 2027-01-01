@@ -262,6 +262,10 @@ $(GEN_CLIENT)/linux-drm-syncobj-v1-client-protocol.h: protocols/linux-drm-syncob
 	$(WAYLAND_SCANNER) client-header $< $@
 $(GEN_CLIENT)/linux-drm-syncobj-v1-client-protocol.c: protocols/linux-drm-syncobj-v1.xml | $(GEN_CLIENT)
 	$(WAYLAND_SCANNER) private-code $< $@
+$(GEN_CLIENT)/wlr-screencopy-unstable-v1-client-protocol.h: protocols/wlr-screencopy-unstable-v1.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) client-header $< $@
+$(GEN_CLIENT)/wlr-screencopy-unstable-v1-client-protocol.c: protocols/wlr-screencopy-unstable-v1.xml | $(GEN_CLIENT)
+	$(WAYLAND_SCANNER) private-code $< $@
 $(GEN_CLIENT)/viewporter-client-protocol.h: protocols/viewporter.xml | $(GEN_CLIENT)
 	$(WAYLAND_SCANNER) client-header $< $@
 $(GEN_CLIENT)/viewporter-client-protocol.c: protocols/viewporter.xml | $(GEN_CLIENT)
@@ -657,6 +661,8 @@ $(OUT)/host/test-dmabuf-direct: tests/test_dmabuf_direct.c \
 		$(GEN_CLIENT)/xdg-shell-client-protocol.c \
 		$(GEN_CLIENT)/linux-dmabuf-v1-client-protocol.h \
 		$(GEN_CLIENT)/linux-dmabuf-v1-client-protocol.c \
+		$(GEN_CLIENT)/wlr-screencopy-unstable-v1-client-protocol.h \
+		$(GEN_CLIENT)/wlr-screencopy-unstable-v1-client-protocol.c \
 		| $(OUT) $(BUILD)/host/lib/libwayland-client.so
 	@mkdir -p $(dir $@)
 	$(HOST_CC) -O2 -g -D_GNU_SOURCE -Wall -Wextra -Wno-unused-parameter \
@@ -665,6 +671,7 @@ $(OUT)/host/test-dmabuf-direct: tests/test_dmabuf_direct.c \
 		tests/test_dmabuf_direct.c \
 		$(GEN_CLIENT)/xdg-shell-client-protocol.c \
 		$(GEN_CLIENT)/linux-dmabuf-v1-client-protocol.c \
+		$(GEN_CLIENT)/wlr-screencopy-unstable-v1-client-protocol.c \
 		-L$(BUILD)/host/lib -Wl,-rpath,$(abspath $(BUILD)/host/lib) \
 		-lwayland-client -ldrm $(LIBS_COMMON) -o $@
 

@@ -450,6 +450,8 @@ bool lws_capture_screenshot(struct lws *lws, const char *path) {
   if (!lws->output.pixels || lws->output.width <= 0 ||
       lws->output.height <= 0)
     return false;
+  if (lws->backend && lws->backend->capture_prepare)
+    lws->backend->capture_prepare(lws->backend);
   bool ok = lws_render_capture(lws, path);
   if (!ok)
     lws_log(lws, "screenshot: failed to write %s", path);
