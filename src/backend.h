@@ -92,6 +92,12 @@ struct lws_backend {
   const struct lws_dmabuf_feedback *dmabuf_feedback;
   bool (*sync_dmabufs)(struct lws_backend *backend,
                        const struct lws_dmabuf_view *views, size_t count);
+  /* Optional direct KMS scanout (DRM backend): try to put a fullscreen
+   * top-level dmabuf directly on the primary plane. Returns true when the
+   * backend took ownership of the scanout and no CPU frame is needed; false
+   * means the compositor must fall back to software import + CPU present. */
+  bool (*scanout_dmabufs)(struct lws_backend *backend,
+                          const struct lws_dmabuf_view *views, size_t count);
   /* Called when an lws_surface is destroyed, before its memory is freed, so
    * the backend can drop any GPU view still holding that surface pointer. */
   void (*dmabuf_surface_gone)(struct lws_backend *backend,

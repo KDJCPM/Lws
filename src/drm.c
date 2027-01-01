@@ -19,7 +19,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "backend.h"
 
+#include "dmabuf.h"
 #include "lws.h"
+#include "syncobj.h"
 
 #include <ctype.h>
 #include <drm.h>
@@ -98,6 +100,16 @@ static const char *const drm_prop_names[DRM_PROP_COUNT] = {
     [DRM_PROP_MODE_ID] = "MODE_ID",
 };
 
+struct drm_direct {
+  bool active;
+  uint32_t fb_id;
+  uint32_t gem_handle;
+  int width, height;
+  struct lws_dmabuf_buffer *dmabuf; /* acquired backend reference */
+  struct lws_sync_commit *sync;     /* explicit-sync points for this buffer */
+  struct lws_surface *surface;      /* owner, cleared on surface destruction */
+};
+
 struct drm_state {
   uint32_t magic;
   struct lws *lws;              /* set while attached */
@@ -128,6 +140,16 @@ struct drm_state {
   bool size_mismatch_logged;
 
   uint64_t flips;               /* completed flips, for rate-limited logging */
+
+  /* Direct KMS scanout of a fullscreen top-level dmabuf. `direct` is the
+   * desired/current primary-plane buffer, `retiring` the previous one that may
+   * still scan out until the in-flight flip completes, `pending_direct` marks
+   * an in-flight flip targeting `direct`. */
+  struct drm_direct direct;
+  struct drm_direct retiring;
+  bool pending_direct;
+  bool direct_fallback_logged;
+  uint64_t direct_flips;
 };
 
 /* ---- logging ------------------------------------------------------------- */
@@ -1088,11 +1110,208 @@ static int drm_free_buffer(const struct drm_state *st) {
   return -1;
 }
 
+/* ---- direct KMS scanout of fullscreen dmabuf ----------------------------- */
+
+static void drm_direct_clear(struct drm_state *st, struct drm_direct *d,
+                             bool release_dmabuf, bool signal_sync) {
+  if (!st || !d || !d->active)
+    return;
+  if (d->fb_id)
+    drmModeRmFB(st->fd, d->fb_id);
+  if (d->gem_handle)
+    drmCloseBufferHandle(st->fd, d->gem_handle);
+  if (d->sync) {
+    if (signal_sync)
+      (void)lws_sync_commit_signal_release(d->sync);
+    lws_sync_commit_unref(d->sync);
+  }
+  if (release_dmabuf && d->dmabuf)
+    lws_dmabuf_parent_released(d->dmabuf);
+  memset(d, 0, sizeof(*d));
+}
+
+static void drm_direct_retire(struct drm_state *st) {
+  if (!st || !st->direct.active)
+    return;
+  if (st->retiring.active)
+    drm_direct_clear(st, &st->retiring, true, true);
+  st->retiring = st->direct;
+  memset(&st->direct, 0, sizeof(st->direct));
+}
+
+static bool drm_direct_import(struct drm_state *st,
+                              const struct lws_dmabuf_view *view,
+                              struct lws_sync_commit *sync,
+                              struct drm_direct *out) {
+  struct lws_dmabuf_buffer *buffer = view ? view->buffer : NULL;
+  if (!st || !view || !buffer || !buffer->nplanes || buffer->fds[0] < 0)
+    return false;
+  if (buffer->width != st->width || buffer->height != st->height)
+    return false;
+  if (buffer->nplanes != 1)
+    return false;
+  uint32_t gem = 0;
+  int ret = drmPrimeFDToHandle(st->fd, buffer->fds[0], &gem);
+  if (ret != 0) {
+    int err = drm_ret_errno(ret);
+    if (!st->direct_fallback_logged) {
+      drm_log("direct scanout unavailable: cannot import dmabuf fd %d "
+              "(format 0x%x): %s; falling back to CPU composition",
+              buffer->fds[0], buffer->format, strerror(err));
+      st->direct_fallback_logged = true;
+    }
+    return false;
+  }
+  uint32_t handles[4] = {gem, 0, 0, 0};
+  uint32_t pitches[4] = {buffer->planes[0].stride, 0, 0, 0};
+  uint32_t offsets[4] = {buffer->planes[0].offset, 0, 0, 0};
+  uint32_t fb = 0;
+  if (buffer->modifier == (uint64_t)DRM_FORMAT_MOD_LINEAR ||
+      buffer->modifier == (uint64_t)DRM_FORMAT_MOD_INVALID) {
+    ret = drmModeAddFB2(st->fd, (uint32_t)buffer->width,
+                        (uint32_t)buffer->height, buffer->format, handles,
+                        pitches, offsets, &fb, 0);
+  } else {
+    uint64_t mods[4] = {buffer->modifier, 0, 0, 0};
+    ret = drmModeAddFB2WithModifiers(
+        st->fd, (uint32_t)buffer->width, (uint32_t)buffer->height,
+        buffer->format, handles, pitches, offsets, mods, &fb,
+        DRM_MODE_FB_MODIFIERS);
+  }
+  if (ret != 0) {
+    int err = drm_ret_errno(ret);
+    if (!st->direct_fallback_logged) {
+      drm_log("direct scanout unavailable: cannot create KMS framebuffer for "
+              "format 0x%x modifier 0x%llx: %s; falling back to CPU "
+              "composition",
+              buffer->format, (unsigned long long)buffer->modifier,
+              strerror(err));
+      st->direct_fallback_logged = true;
+    }
+    drmCloseBufferHandle(st->fd, gem);
+    return false;
+  }
+  memset(out, 0, sizeof(*out));
+  out->active = true;
+  out->fb_id = fb;
+  out->gem_handle = gem;
+  out->width = buffer->width;
+  out->height = buffer->height;
+  out->dmabuf = buffer;
+  out->sync = sync; /* ownership transferred */
+  out->surface = view->surface;
+  lws_dmabuf_backend_acquired(buffer);
+  return true;
+}
+
+/* Called by the compositor for a single fullscreen top-level dmabuf. Returns
+ * true when the dmabuf is (or is already) on the primary plane and the CPU
+ * frame can be skipped; false asks for software import + CPU composition. */
+static bool drm_scanout_dmabufs(struct lws_backend *backend,
+                                const struct lws_dmabuf_view *views,
+                                size_t count) {
+  struct drm_state *st = backend ? backend->ctx : NULL;
+  if (!st || st->magic != DRM_STATE_MAGIC || st->fatal || count != 1 ||
+      !views || !views[0].surface || !views[0].buffer)
+    return false;
+  const struct lws_dmabuf_view *v = &views[0];
+  struct lws_surface *surface = v->surface;
+  if (surface->parent != NULL)
+    return false;
+  if (v->x != 0 || v->y != 0 || v->width != st->width ||
+      v->height != st->height)
+    return false;
+  struct lws_dmabuf_buffer *buffer = v->buffer;
+  if (buffer->width != st->width || buffer->height != st->height) {
+    if (!st->direct_fallback_logged) {
+      drm_log("direct scanout unavailable: dmabuf %dx%d does not match the "
+              "output %dx%d; falling back to CPU composition",
+              buffer->width, buffer->height, st->width, st->height);
+      st->direct_fallback_logged = true;
+    }
+    return false;
+  }
+  if (buffer->nplanes != 1 || buffer->fds[0] < 0)
+    return false;
+  struct lws_sync_commit *sc = lws_syncobj_surface_commit_ref(surface);
+  if (sc && !lws_sync_commit_forwarded(sc))
+    (void)lws_sync_commit_wait_acquire(sc, 2000000000LL);
+
+  if (st->flip_pending) {
+    /* A direct flip for this exact buffer is already in flight. */
+    if (st->pending_direct && st->direct.active &&
+        st->direct.dmabuf == buffer && st->direct.surface == surface) {
+      if (sc)
+        lws_sync_commit_unref(sc);
+      return true;
+    }
+    if (sc)
+      lws_sync_commit_unref(sc);
+    return false;
+  }
+  if (st->direct.active && st->direct.dmabuf == buffer &&
+      st->direct.surface == surface && st->direct.sync == sc) {
+    if (sc)
+      lws_sync_commit_unref(sc);
+    if (st->lws)
+      lws_gpu_frame_done(st->lws, surface);
+    return true;
+  }
+
+  struct drm_direct nd;
+  if (!drm_direct_import(st, v, sc, &nd)) {
+    if (sc)
+      lws_sync_commit_unref(sc);
+    return false;
+  }
+  int ret = drmModePageFlip(st->fd, st->crtc_id, nd.fb_id,
+                            DRM_MODE_PAGE_FLIP_EVENT, st);
+  if (ret != 0) {
+    int err = drm_ret_errno(ret);
+    if (!st->direct_fallback_logged) {
+      drm_log("direct scanout page flip failed: %s; falling back to CPU "
+              "composition",
+              strerror(err));
+      st->direct_fallback_logged = true;
+    }
+    /* Signal the release point now; the CPU fallback path signals again
+     * (idempotent) after its software copy. */
+    drm_direct_clear(st, &nd, true, true);
+    return false;
+  }
+  drm_direct_retire(st);
+  st->direct = nd;
+  st->pending_direct = true;
+  st->flip_pending = true;
+  st->pending = -1;
+  st->direct_fallback_logged = false;
+  st->direct_flips++;
+  if (st->verbose || st->direct_flips <= 3)
+    drm_log("direct scanout: %dx%d format 0x%x modifier 0x%llx (fb %u)",
+            nd.width, nd.height, buffer->format,
+            (unsigned long long)buffer->modifier, nd.fb_id);
+  return true;
+}
+
+static void drm_dmabuf_surface_gone(struct lws_backend *backend,
+                                    struct lws_surface *surface) {
+  struct drm_state *st = backend ? backend->ctx : NULL;
+  if (!st || st->magic != DRM_STATE_MAGIC || !surface)
+    return;
+  if (st->direct.surface == surface)
+    st->direct.surface = NULL;
+  if (st->retiring.surface == surface)
+    st->retiring.surface = NULL;
+}
+
 /* Submit a page flip for buf index. The page-flip cookie is the state pointer;
  * only one flip is ever in flight. If the kernel rejects the flip, fall back to
  * an immediate legacy modeset so a frame still reaches the panel. */
 static bool drm_issue_flip(struct drm_state *st, int index) {
   struct drm_buffer *buf = &st->buffers[index];
+  /* A CPU frame replaces any direct-scanout primary-plane buffer; retire the
+   * direct buffer and release it when this flip completes. */
+  drm_direct_retire(st);
   int ret = drmModePageFlip(st->fd, st->crtc_id, buf->fb_id,
                             DRM_MODE_PAGE_FLIP_EVENT, st);
   if (ret == 0) {
@@ -1118,6 +1337,8 @@ static bool drm_issue_flip(struct drm_state *st, int index) {
     drm_dbg(st, "legacy drmModeSetCrtc fallback succeeded; buffer %d is "
                 "scanning out",
             index);
+    if (st->retiring.active)
+      drm_direct_clear(st, &st->retiring, true, true);
     return true;
   }
   drm_log("drmModeSetCrtc fallback failed: %s; the DRM output is unusable",
@@ -1151,6 +1372,25 @@ static void drm_page_flip_handler(int fd, unsigned int sequence,
   struct drm_state *st = user_data;
   if (!st || st->magic != DRM_STATE_MAGIC)
     return;
+  if (st->pending_direct) {
+    if (!st->flip_pending) {
+      drm_dbg(st, "ignoring unexpected direct page flip event");
+      return;
+    }
+    st->pending_direct = false;
+    st->pending = -1;
+    st->flip_pending = false;
+    st->flips++;
+    /* The previous direct buffer (if any) has stopped scanning out. */
+    if (st->retiring.active)
+      drm_direct_clear(st, &st->retiring, true, true);
+    if (st->direct.active && st->direct.surface && st->lws &&
+        !st->lws->quitting)
+      lws_gpu_frame_done(st->lws, st->direct.surface);
+    if (st->verbose && st->flips <= 3)
+      drm_dbg(st, "direct page flip complete (fb %u)", st->direct.fb_id);
+    return;
+  }
   if (!st->flip_pending || st->pending < 0 ||
       st->pending >= DRM_BACKEND_BUFFERS) {
     drm_dbg(st, "ignoring unexpected page flip event");
@@ -1160,6 +1400,9 @@ static void drm_page_flip_handler(int fd, unsigned int sequence,
   st->pending = -1;
   st->flip_pending = false;
   st->flips++;
+  /* A direct buffer retired when this CPU flip was queued is now off-screen. */
+  if (st->retiring.active)
+    drm_direct_clear(st, &st->retiring, true, true);
   if (st->verbose && st->flips <= 3)
     drm_dbg(st, "page flip complete: buffer %d is scanning out", st->front);
 }
@@ -1295,6 +1538,10 @@ static void drm_release_state(struct drm_state *st, bool disable_crtc) {
       drm_dbg(st, "could not disable CRTC %u during teardown: %s",
               (unsigned)st->crtc_id, strerror(drm_ret_errno(ret)));
   }
+  /* lws_destroy may already have freed dmabuf objects; only release KMS
+   * resources and explicit-sync points here. */
+  drm_direct_clear(st, &st->direct, false, true);
+  drm_direct_clear(st, &st->retiring, false, true);
   for (int i = 0; i < DRM_BACKEND_BUFFERS; i++)
     drm_buffer_release(st, &st->buffers[i]);
   free(st->stage);
@@ -1528,6 +1775,8 @@ bool lws_drm_backend_open(struct lws_backend *backend,
   backend->detach = drm_detach;
   backend->present = drm_present;
   backend->destroy = drm_destroy;
+  backend->scanout_dmabufs = drm_scanout_dmabufs;
+  backend->dmabuf_surface_gone = drm_dmabuf_surface_gone;
   ok = true;
 
 fail:

@@ -47,6 +47,8 @@ root check, and no stopping of SurfaceFlinger or Android services.
     Lws exposes linear-RGB v4 feedback and software-imports dmabufs into the
     CPU canvas, so it can still act as the parent container for a nested
     compositor. UI/overview remain CPU-composited.
+    For a single fullscreen top-level LINEAR dmabuf the DRM backend also tries
+    KMS direct scanout (with automatic CPU software-import fallback).
   - **Headless**: `--no-output`, CPU canvas only.
 - `--no-output` / nested never require root, DRM, or `/dev/input` (unless
   `--evdev`); DRM uses only the permissions of the opened card/input nodes.
@@ -81,8 +83,9 @@ root check, and no stopping of SurfaceFlinger or Android services.
 `attach/detach/present/destroy`, plus optional dmabuf fields
 `dmabuf_supported/dmabuf_formats/dmabuf_format_count/dmabuf_feedback`,
 `sync_dmabufs(views,count)` (reconcile all visible dmabuf surfaces as parent GPU
-subsurfaces), `dmabuf_surface_gone(surface)` and `syncobj_parent_supported`
-(parent exposes `wp_linux_drm_syncobj_v1`).
+subsurfaces), `scanout_dmabufs(views,count)` (DRM direct KMS scanout attempt),
+`dmabuf_surface_gone(surface)` and `syncobj_parent_supported` (parent exposes
+`wp_linux_drm_syncobj_v1`).
 `compositor.c` stores it, calls `attach(backend, lws)` after the
 seat/input/listen sockets exist and before the first frame, and calls `detach()`
 in `lws_destroy_common()` before destroying the event loop. `main.c` calls
@@ -91,7 +94,13 @@ in `lws_destroy_common()` before destroying the event loop. `main.c` calls
 - DRM: `fd` is the card node; `attach` adds it to the compositor's
   `wl_event_loop`, the callback runs `drmHandleEvent` and queued flips;
   `present` copies canvas → dumb buffer, submits a page flip, coalesces while
-  busy.
+  busy. `scanout_dmabufs` is offered an eligible fullscreen top-level dmabuf:
+  it imports the fd with `drmPrimeFDToHandle` + `drmModeAddFB2` and page-flips
+  the KMS FB directly; flip completion releases/signals the previous buffer and
+  calls `lws_gpu_frame_done`. On any failure it returns false and the
+  compositor runs `lws_surface_fallback_software()` + CPU present (a CPU flip
+  retires the direct buffer). The direct scanout hook is only used when a
+  single top-level dmabuf covers the output with no CPU content.
 - Nested: `fd` is the parent Wayland connection; the callback dispatches parent
   events in the same `wl_event_loop`; `present` commits a free shm buffer or
   stages the frame until `wl_buffer.release`; input listeners call
@@ -212,6 +221,10 @@ provides dmabuf, repeats the feedback test on the hardware path.
 Adreno/msm render node lacks timeline syncobj and SKIPs): basic acquire wait +
 release, repeat import, timeline destruction, 8 protocol-error cases and a
 headless Lws A → nested Lws B parent-forwarding chain.
+`tests/drm-scanout-smoke.sh` also runs in that VM: a fullscreen virtio-gpu
+XRGB8888 dmabuf must trigger `direct scanout:` and page-flip release; a memfd
+dmabuf must log `direct scanout unavailable` and fall back to software import,
+release the client buffer, and keep the DRM output working.
 `scripts/gpu-nested-test.sh` reproduces GPU
 dmabuf pass-through using a parent weston GL renderer and
 `weston-simple-dmabuf-egl` (legacy dmabuf `create` path); it needs a DRM
@@ -246,16 +259,21 @@ compiled locally for development and tests (`make host`).
 CPU composition for DRM/headless and for all shm/UI content (no EGL/GBM
 compositor); hardware dmabuf pass-through requires the nested backend and a
 parent with dmabuf v3/v4 + subcompositor (top-level and subsurface, multi-plane;
-DRM/headless only software-import linear RGB; no direct scanout, explicit sync,
-tiled/compressed software import); GPU subsurfaces always sit above the Lws CPU
-canvas; CPU screenshots/recording exclude parent-displayed GPU content;
+DRM/headless software-import linear RGB; DRM direct-scans only a single
+fullscreen top-level LINEAR dmabuf; no tiled/compressed/YUV software import);
+GPU subsurfaces always sit above the Lws CPU canvas; CPU screenshots/recording
+exclude parent-displayed and direct-scanned GPU content;
 single output/window; no rotation, window move/resize; `xdg_popup` stub;
 fixed-size nested window; built-in US keymap and evdev input (no libinput); DRM
 support depends on the kernel/KMS driver (msm dumb/atomic/pageflip is not tested
 on physical Android hardware); no state restoration of another compositor's
 CRTC. Explicit sync (`wp_linux_drm_syncobj_v1`) is advertised only when the
-DRM device supports timeline syncobj (or a parent exposes it), supports
-linux-dmabuf only, and has no direct-scanout integration yet. Protocols not
-implemented: IME/text-input, layer-shell, Xwayland, foreign-toplevel,
-data-control, idle-notify, output-management, gamma, session-lock,
-export-dmabuf, tablet-v2, virtual keyboard/pointer.
+DRM device supports timeline syncobj (or a parent exposes it) and supports
+linux-dmabuf only. DRM direct scanout covers only a single fullscreen top-level
+LINEAR dmabuf; libinput/libseat, multi-output, hotplug, VT switch, hardware
+cursor and per-output transform are not implemented (P0-2 gaps); P1-1
+multi-plane/YUV software import, P1-2 arbitrary GPU/CPU z-order and P2-1 GPU
+capture are also not implemented. Protocols not implemented: IME/text-input,
+layer-shell, Xwayland, foreign-toplevel, data-control, idle-notify,
+output-management, gamma, session-lock, export-dmabuf, tablet-v2, virtual
+keyboard/pointer.

@@ -48,6 +48,7 @@ struct lws_syncobj_state {
   int drm_fd;                 /* local DRM device for wait/signal, or -1 */
   int refs;
   struct wl_list timelines;   /* lws_sync_timeline.link */
+  struct wl_list commits;     /* lws_sync_commit.link */
 };
 
 struct lws_sync_timeline {
@@ -70,6 +71,7 @@ struct lws_sync_commit {
   bool acquire_waited;
   bool release_signaled;
   bool forwarded;             /* parent compositor owns wait/signal */
+  struct wl_list link;        /* lws_syncobj_state.commits */
 };
 
 struct lws_sync_surface {
@@ -346,6 +348,11 @@ void lws_sync_commit_unref(struct lws_sync_commit *c) {
     return;
   if (--c->refs > 0)
     return;
+  if (c->link.next || c->link.prev) {
+    wl_list_remove(&c->link);
+    c->link.next = NULL;
+    c->link.prev = NULL;
+  }
   /* If nobody consumed the release point (surface replaced/destroyed before
    * the buffer was used), signal it now so the client is not stuck. */
   if (c->release && !c->release_signaled)
@@ -362,6 +369,12 @@ static struct lws_sync_commit *commit_new(struct lws_surface *surface,
     return NULL;
   c->refs = 1;
   c->lws = surface->lws;
+  c->link.next = NULL;
+  c->link.prev = NULL;
+  struct lws_syncobj_state *st =
+      surface->lws ? surface->lws->syncobj_state : NULL;
+  if (st)
+    wl_list_insert(st->commits.prev, &c->link);
   /* Transfer the pending references into the commit. */
   c->acquire = ss->pending_acquire;
   c->release = ss->pending_release;
@@ -612,6 +625,7 @@ void lws_syncobj_init(struct lws *lws) {
   st->drm_fd = fd;
   st->refs = 1;
   wl_list_init(&st->timelines);
+  wl_list_init(&st->commits);
   st->global = wl_global_create(lws->display,
                                 &wp_linux_drm_syncobj_manager_v1_interface, 1,
                                 st, manager_bind);
@@ -637,6 +651,11 @@ void lws_syncobj_destroy(struct lws *lws) {
     wl_global_destroy(st->global);
     st->global = NULL;
   }
+  /* Commits may still be referenced by backend GPU imports / DRM direct
+   * scanout that are torn down after lws_destroy(); drop their lws pointer so
+   * logging cannot touch freed memory. */
+  struct lws_sync_commit *c;
+  wl_list_for_each(c, &st->commits, link) c->lws = NULL;
   st->lws = NULL;
   /* Timelines still referenced by backend GPU imports are released when the
    * backend destroys those imports; the state lives until the last timeline
