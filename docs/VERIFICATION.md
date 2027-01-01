@@ -804,7 +804,21 @@ DRM backend 未改动；v0.4.1 CI 会重新运行该 job。
 
 ## 发布
 
-- Release：[v0.9.0](https://github.com/KDJCPM/Lws/releases/tag/v0.9.0)
+- Release：[v0.10.0](https://github.com/KDJCPM/Lws/releases/tag/v0.10.0)
+- PR：[#4](https://github.com/KDJCPM/Lws/pull/4)（`feat/p2-1-direct-capture`）；合并
+  提交 `2c89b65dd274`；PR CI 运行
+  [53074525702](https://github.com/KDJCPM/Lws/actions/runs/53074525702) 全绿。
+- Tag 运行：
+  [53074955133](https://github.com/KDJCPM/Lws/actions/runs/53074955133)
+  （`2c89b65dd274`）：build-android、build-linux、drm-smoke、test、release 全部
+  成功。
+- Assets（Release 下载校验；Linux 包 `--version` = `Lws 0.10.0 (2c89b65dd274)`）：
+  - `lws-v0.10.0-linux-arm64.tar.gz` — 8,440,772 字节，SHA-256
+    `9fd1a346f491b870122c2398e8f84d70a34fb79b90e06846409108b3f9f853d9`
+  - `lws-v0.10.0-android10-arm64.tar.gz` — 8,428,960 字节，SHA-256
+    `5c3a385eb33ec0317e855e06a6e90f92aefd9f11f987b8ec6512bf07b19e9bcb`
+  - `SHA256SUMS`、`CHANGELOG.md` 已更新为 v0.10.0（含 P2-1 未完成项与边界）。
+- v0.9.0 历史发布：[v0.9.0](https://github.com/KDJCPM/Lws/releases/tag/v0.9.0)
 - PR：[#3](https://github.com/KDJCPM/Lws/pull/3)（`feat/p1-1-yuv-software`）；合并
   提交 `19879d421f45`；PR CI 运行
   [53064621942](https://github.com/KDJCPM/Lws/actions/runs/53064621942) 全绿。
