@@ -247,8 +247,8 @@ Capture of DRM direct scanout: `lws_capture_screenshot()` and
 `wlr-screencopy`'s `copy_frame()` call `backend->capture_prepare()` before
 composing; the DRM backend re-imports the active direct LINEAR dmabuf into its
 surface image without releasing it, so the captured pixels match the visible
-output. `--record` and parent-displayed nested GPU content still exclude direct
-GPU frames.
+output. `--record` uses `lws_capture_screenshot()` and therefore merges direct
+LINEAR content too; parent-displayed nested GPU content is still excluded.
 `tests/zorder-smoke.sh` runs in the host test job: headless A → nested B → a
 client with a red shm top-level, a green dmabuf subsurface and a blue shm
 subsurface above it. B must log the z-order fallback, remove its parent GPU

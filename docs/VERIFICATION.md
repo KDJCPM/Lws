@@ -405,6 +405,10 @@ drm scanout smoke: PASS (direct KMS scanout + screencopy merge + CPU fallback; s
   内容合并进了捕获结果（此前该路径会得到空白/CPU 旧画面）；
 - CPU 回退客户端 `SCREENCOPY OK mode=memfd` 且 `released=1`；
 - 回退后 DRM 仍正常 atomic modeset/page flip/退出。
+- `--record`（1 fps）：direct 客户端在场时录制的 `frame-000000.png` 为
+  31,714 字节（空白/纯 CPU 帧会压缩到几 KB），脚本断言 `> 10000` 字节；说明
+  `lws_capture_screenshot()` → `capture_prepare` 的直扫合并同样作用于 record
+  路径（v0.13.0 的 VM 运行中验证）。
 
 **Host 回归**：569 checks PASS、25 interfaces、compat PASS、dmabuf feedback
 （`table=12`）PASS、YUV smoke PASS；Adreno 829 隐式路径未受捕获改动影响
@@ -416,8 +420,8 @@ drm scanout smoke: PASS (direct KMS scanout + screencopy merge + CPU fallback; s
   Lws 的截图/screencopy 中；没有可移植的父回读路径（父可能不提供 screencopy，
   tiled/压缩 dmabuf 也不能软件读取）。
 - 多输出捕获未实现（当前单输出/单 CRTC，不存在按输出或合并语义）。
-- `--record` 仍按 CPU 帧录制，不含 DRM 直扫内容；overview/隐藏后捕获 CPU 合成
-  结果（与可见状态一致，但直扫期间的 record 不合并）。
+- `--record` 已通过 `lws_capture_screenshot()` 合并 DRM 直扫 LINEAR 内容
+  （VM 验证 frame-000000.png 31,714 字节）；overview/隐藏后捕获 CPU 合成结果。
 - 未在真实独立 GPU 上验证直扫 + 高清视频捕获性能；VM 用 1024x768 四色象限。
 - P0-2 剩余（libinput/libseat、多输出/热插拔、VT switch、硬件光标）与 P1-2
   任意 z 序仍未完成。

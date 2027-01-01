@@ -594,15 +594,16 @@ Wayland、GPU/dmabuf 直通、协议和后端依赖链的设计见
     `/dev/input` evdev/内置 keymap）、多 connector/多输出、热插拔、VT switch
     暂停/恢复、硬件光标平面、每输出旋转/缩放；direct scanout 仅单顶层 XRGB/
     ARGB 单 plane 线性 dmabuf（多 plane/YUV 回退 CPU 软件导入；tiled/压缩等
-    软件不支持的格式会拒绝并记录日志）；`--screenshot`/控制截图/`wlr-screencopy`
-    会在捕获时合并直扫 LINEAR dmabuf；父合成器直接显示的 GPU 内容仍不包含，
-    `--record` 仍只录 CPU 帧。
+    软件不支持的格式会拒绝并记录日志）；`--screenshot`/控制截图/
+    `wlr-screencopy`/`--record` 都会在捕获时合并直扫 LINEAR dmabuf；父合成器
+    直接显示的 GPU 内容仍不包含。
   - 未实现（P1/P2）：P1-1 的 tiled/压缩 modifier 零拷贝与更完整 DRM
     format/modifier 能力表校验（当前对 LINEAR RGB/YUV 支持，tiled/压缩明确拒绝、
     记录日志；无驱动硬编码）；P1-2 仅支持线性 dmabuf 的 CPU 上层回退（tiled/
     压缩不能用软件 z 序，需 EGL/GBM 合成）；P2-1 的父链 GPU 直显
-    捕获合并（DRM 直扫 LINEAR 合并已实现，父合成器直接显示内容与多输出语义
-    未实现）；`wp_linux_dmabuf_feedback_v1` 客户端自定义 tranche 重排（P2-2）
+    捕获合并（DRM 直扫 LINEAR 的截图/screencopy/record 合并已实现，父合成器
+    直接显示内容与多输出语义未实现）；`wp_linux_dmabuf_feedback_v1` 客户端
+    自定义 tranche 重排（P2-2）
     判定收益不足、不实现（仅转发父反馈）。
   - 显式同步边界：`wp_linux_drm_syncobj_v1` 仅对 linux-dmabuf buffer 生效
     （shm 附加同步点返回 `unsupported_buffer`，符合协议）；DRM 设备无 timeline

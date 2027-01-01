@@ -46,7 +46,7 @@ mkdir -p "$OUT" "$RT" && chmod 700 "$RT" || exit 2
 echo "== drm scanout smoke =="
 XDG_RUNTIME_DIR="$RT" "$LWS" --drm-device "$DRM_DEVICE" --drm-mode "$MODE" \
   --socket wayland-0 --control "$OUT/ctl" --screenshot "$OUT/shot.png" \
-  --exit-after 30 -v >"$LOG" 2>&1 &
+  --record "$OUT/rec" --record-fps 1 --exit-after 30 -v >"$LOG" 2>&1 &
 APID=$!
 i=0
 while [ $i -lt 100 ]; do
@@ -103,6 +103,13 @@ grep -q 'hardware cursor shown at 767,575' "$LOG" ||
   fail "hardware cursor did not track the pointer in CPU composition mode"
 
 kill -0 "$APID" 2>/dev/null || fail "Lws exited during scanout tests"
+# The first 1 fps record frame is captured while the direct-scanout client is
+# on screen: it must include the direct content (same capture_prepare hook as
+# screenshots/screencopy). A blank/CPU-only frame would compress to a few KB.
+[ -s "$OUT/rec/frame-000000.png" ] || fail "record frame-000000.png missing"
+REC_BYTES=$(wc -c < "$OUT/rec/frame-000000.png")
+[ "$REC_BYTES" -gt 10000 ] ||
+  fail "record frame-000000.png is only $REC_BYTES bytes (direct content not merged)"
 kill -TERM "$APID" 2>/dev/null || true
 wait "$APID" 2>/dev/null || true
 APID=""
@@ -110,5 +117,5 @@ APID=""
 if grep -q 'error in client communication' "$LOG"; then
   fail "client protocol error in Lws log"
 fi
-echo "drm scanout smoke: PASS (direct KMS scanout + hardware cursor + screencopy merge + CPU fallback; screenshot $(wc -c < "$OUT/shot.png") bytes)"
+echo "drm scanout smoke: PASS (direct KMS scanout + hardware cursor + screencopy/record merge + CPU fallback; screenshot $(wc -c < "$OUT/shot.png") bytes, record0 $REC_BYTES bytes)"
 exit 0

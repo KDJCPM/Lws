@@ -397,9 +397,10 @@ dmabuf**:
    `screenshot`, `wlr-screencopy`) calls the backend `capture_prepare` hook,
    which materializes the active direct LINEAR dmabuf into the top-level
    surface image without releasing it, so the composed capture matches the
-   visible DRM frame (CPU UI/cursor included). `--record` still captures only
-   CPU frames; parent-displayed nested GPU content remains outside Lws capture
-   (P2-1 partial).
+   visible DRM frame (CPU UI/cursor included). `--record` uses the same
+   `lws_capture_screenshot()` path, so its PNG frames also merge the direct
+   LINEAR content; parent-displayed nested GPU content remains outside Lws
+   capture (P2-1 partial).
 
 Verified in the QEMU virtio-gpu VM by `tests/drm-scanout-smoke.sh` (run from
 `scripts/drm-vm-test.sh`): a 1024x768 XRGB8888 dmabuf allocated with
@@ -617,9 +618,9 @@ bin/lws
   syncobj support (or a parent exposing the protocol); it is not advertised on
   devices without it, and is supported only for linux-dmabuf buffers.
   Tiled/compressed/YUV 4:4:4 software import is not supported (rejected and
-  logged). CPU screenshots/screencopy merge the DRM direct-scanned LINEAR dmabuf
-  on capture; parent-displayed nested GPU content and `--record` still exclude
-  direct/parent GPU frames.
+  logged). CPU screenshots/screencopy/`--record` merge the DRM direct-scanned
+  LINEAR dmabuf on capture; parent-displayed nested GPU content remains outside
+  Lws capture.
 - **Standalone DRM gaps**: libinput/libseat, multi-output/multi-connector,
   hotplug, VT switch, hardware cursor plane, per-output transform; direct
   scanout only covers the single fullscreen top-level case.
