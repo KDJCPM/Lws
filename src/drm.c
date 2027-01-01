@@ -150,6 +150,18 @@ struct drm_state {
   bool pending_direct;
   bool direct_fallback_logged;
   uint64_t direct_flips;
+
+  /* Hardware cursor plane (used while a direct-scanout buffer is on screen). */
+  struct {
+    bool ready;
+    bool shown;
+    uint32_t handle;
+    uint32_t pitch;
+    uint64_t size;
+    void *map;
+    int width, height, hot_x, hot_y;
+    int last_x, last_y;
+  } cursor;
 };
 
 /* ---- logging ------------------------------------------------------------- */
@@ -1112,6 +1124,8 @@ static int drm_free_buffer(const struct drm_state *st) {
 
 /* ---- direct KMS scanout of fullscreen dmabuf ----------------------------- */
 
+static void drm_cursor_hide(struct drm_state *st);
+
 static void drm_direct_clear(struct drm_state *st, struct drm_direct *d,
                              bool release_dmabuf, bool signal_sync) {
   if (!st || !d || !d->active)
@@ -1133,6 +1147,7 @@ static void drm_direct_clear(struct drm_state *st, struct drm_direct *d,
 static void drm_direct_retire(struct drm_state *st) {
   if (!st || !st->direct.active)
     return;
+  drm_cursor_hide(st);
   if (st->retiring.active)
     drm_direct_clear(st, &st->retiring, true, true);
   st->retiring = st->direct;
@@ -1204,6 +1219,136 @@ static bool drm_direct_import(struct drm_state *st,
   return true;
 }
 
+/* ---- hardware cursor plane ------------------------------------------------ */
+
+static void drm_cursor_hide(struct drm_state *st) {
+  if (!st || !st->cursor.ready || !st->cursor.shown)
+    return;
+  if (drmModeSetCursor2(st->fd, st->crtc_id, 0, 0, 0, 0, 0) != 0) {
+    drm_dbg(st, "could not hide hardware cursor: %s", strerror(errno));
+  } else {
+    st->cursor.shown = false;
+  }
+}
+
+static void drm_cursor_update(struct drm_state *st) {
+  if (!st || st->magic != DRM_STATE_MAGIC || !st->cursor.ready || !st->lws)
+    return;
+  struct lws *lws = st->lws;
+  bool show = st->direct.active && !lws->quitting && !lws->overview &&
+              !lws->config.no_cursor && lws->pointer_visible &&
+              !lws_pointer_ext_locked(lws);
+  if (!show) {
+    drm_cursor_hide(st);
+    return;
+  }
+  int x = (int)lws->pointer_x - st->cursor.hot_x;
+  int y = (int)lws->pointer_y - st->cursor.hot_y;
+  if (x < 0)
+    x = 0;
+  if (y < 0)
+    y = 0;
+  if (x > st->width - 1)
+    x = st->width - 1;
+  if (y > st->height - 1)
+    y = st->height - 1;
+  if (!st->cursor.shown) {
+    if (drmModeSetCursor2(st->fd, st->crtc_id, st->cursor.handle,
+                          st->cursor.width, st->cursor.height,
+                          st->cursor.hot_x, st->cursor.hot_y) != 0) {
+      drm_dbg(st, "hardware cursor SetCursor2 failed: %s; using CPU cursor",
+              strerror(errno));
+      st->cursor.ready = false;
+      return;
+    }
+    st->cursor.shown = true;
+    st->cursor.last_x = -1;
+    st->cursor.last_y = -1;
+  }
+  if (x != st->cursor.last_x || y != st->cursor.last_y) {
+    if (drmModeMoveCursor(st->fd, st->crtc_id, x, y) != 0) {
+      drm_dbg(st, "hardware cursor MoveCursor failed: %s", strerror(errno));
+    } else {
+      st->cursor.last_x = x;
+      st->cursor.last_y = y;
+      if (st->verbose)
+        drm_dbg(st, "hardware cursor shown at %d,%d", x, y);
+    }
+  }
+}
+
+static void drm_cursor_init(struct drm_state *st) {
+  if (!st || st->cursor.ready)
+    return;
+  const int size = 64;
+  uint32_t handle = 0, pitch = 0;
+  uint64_t size_bytes = 0;
+  int ret = drmModeCreateDumbBuffer(st->fd, (uint32_t)size, (uint32_t)size, 32,
+                                    0, &handle, &pitch, &size_bytes);
+  if (ret != 0) {
+    drm_dbg(st, "no hardware cursor: dumb buffer failed: %s", strerror(errno));
+    return;
+  }
+  uint64_t map_offset = 0;
+  if (drmModeMapDumbBuffer(st->fd, handle, &map_offset) != 0) {
+    drm_dbg(st, "no hardware cursor: map offset failed: %s", strerror(errno));
+    drmModeDestroyDumbBuffer(st->fd, handle);
+    return;
+  }
+  void *map = mmap(NULL, (size_t)size_bytes, PROT_READ | PROT_WRITE,
+                   MAP_SHARED, st->fd, (off_t)map_offset);
+  if (map == MAP_FAILED) {
+    drm_dbg(st, "no hardware cursor: mmap failed: %s", strerror(errno));
+    drmModeDestroyDumbBuffer(st->fd, handle);
+    return;
+  }
+  uint32_t *rgba = calloc(1, (size_t)size * (size_t)size * 4);
+  if (!rgba) {
+    drmModeDestroyDumbBuffer(st->fd, handle);
+    return;
+  }
+  int hot_x = 1, hot_y = 1;
+  lws_cursor_bitmap(rgba, size, size, &hot_x, &hot_y);
+  for (int y = 0; y < size; y++) {
+    const uint32_t *src = rgba + (size_t)y * (size_t)size;
+    uint32_t *dst =
+        (uint32_t *)((uint8_t *)map + (size_t)y * (size_t)pitch);
+    for (int x = 0; x < size; x++) {
+      uint32_t p = src[x]; /* Lws 0xAABBGGRR -> KMS ARGB8888 0xAARRGGBB */
+      dst[x] = (p & 0xff00ff00u) | ((p & 0x000000ffu) << 16) |
+               ((p & 0x00ff0000u) >> 16);
+    }
+  }
+  free(rgba);
+  st->cursor.ready = true;
+  st->cursor.shown = false;
+  st->cursor.handle = handle;
+  st->cursor.pitch = pitch;
+  st->cursor.size = size_bytes;
+  st->cursor.map = map;
+  st->cursor.width = size;
+  st->cursor.height = size;
+  st->cursor.hot_x = hot_x;
+  st->cursor.hot_y = hot_y;
+  st->cursor.last_x = -1;
+  st->cursor.last_y = -1;
+  drm_log("hardware cursor plane: %dx%d ARGB8888", size, size);
+}
+
+static void drm_cursor_release(struct drm_state *st) {
+  if (!st)
+    return;
+  drm_cursor_hide(st);
+  if (st->cursor.map)
+    munmap(st->cursor.map, (size_t)st->cursor.size);
+  st->cursor.map = NULL;
+  if (st->cursor.ready && st->cursor.handle) {
+    drmModeDestroyDumbBuffer(st->fd, st->cursor.handle);
+    st->cursor.handle = 0;
+  }
+  st->cursor.ready = false;
+}
+
 /* Called by the compositor for a single fullscreen top-level dmabuf. Returns
  * true when the dmabuf is (or is already) on the primary plane and the CPU
  * frame can be skipped; false asks for software import + CPU composition. */
@@ -1214,6 +1359,7 @@ static bool drm_scanout_dmabufs(struct lws_backend *backend,
   if (!st || st->magic != DRM_STATE_MAGIC || st->fatal || count != 1 ||
       !views || !views[0].surface || !views[0].buffer)
     return false;
+  drm_cursor_update(st);
   const struct lws_dmabuf_view *v = &views[0];
   struct lws_surface *surface = v->surface;
   if (surface->parent != NULL)
@@ -1286,6 +1432,7 @@ static bool drm_scanout_dmabufs(struct lws_backend *backend,
   st->pending = -1;
   st->direct_fallback_logged = false;
   st->direct_flips++;
+  drm_cursor_update(st);
   if (st->verbose || st->direct_flips <= 3)
     drm_log("direct scanout: %dx%d format 0x%x modifier 0x%llx (fb %u)",
             nd.width, nd.height, buffer->format,
@@ -1394,6 +1541,7 @@ static void drm_page_flip_handler(int fd, unsigned int sequence,
     /* The previous direct buffer (if any) has stopped scanning out. */
     if (st->retiring.active)
       drm_direct_clear(st, &st->retiring, true, true);
+    drm_cursor_update(st);
     if (st->direct.active && st->direct.surface && st->lws &&
         !st->lws->quitting)
       lws_gpu_frame_done(st->lws, st->direct.surface);
@@ -1424,6 +1572,7 @@ static bool drm_present(struct lws_backend *backend, const uint32_t *pixels,
     return false;
   if (st->fatal)
     return false;
+  drm_cursor_hide(st);
   if (!pixels || width <= 0 || height <= 0 || stride < width) {
     drm_log("invalid present arguments: %dx%d, stride %d", width, height,
             stride);
@@ -1550,6 +1699,7 @@ static void drm_release_state(struct drm_state *st, bool disable_crtc) {
   }
   /* lws_destroy may already have freed dmabuf objects; only release KMS
    * resources and explicit-sync points here. */
+  drm_cursor_release(st);
   drm_direct_clear(st, &st->direct, false, true);
   drm_direct_clear(st, &st->retiring, false, true);
   for (int i = 0; i < DRM_BACKEND_BUFFERS; i++)
@@ -1765,6 +1915,7 @@ bool lws_drm_backend_open(struct lws_backend *backend,
 
   if (!drm_initial_modeset(st))
     goto fail;
+  drm_cursor_init(st);
 
   if (st->atomic_used)
     drm_log("initial modeset on %s via atomic KMS (connector %s, crtc %u)",

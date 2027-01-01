@@ -1,6 +1,6 @@
 # Standard display backends
 
-Lws v0.10.0 is a standard Wayland compositor. It has no SurfaceFlinger/libgui
+Lws v0.11.0 is a standard Wayland compositor. It has no SurfaceFlinger/libgui
 code, does not require root, and never stops Android services. Display output
 comes from one of three backends selected with `--backend` (or `LWS_BACKEND`).
 On top of the backends Lws exposes a set of standard protocols; in nested mode
@@ -377,8 +377,11 @@ dmabuf**:
    formats/modifiers and tiled/compressed/4:4:4 buffers go through the CPU
    fallback; multi-plane linear YUV is software-imported by P1-1, tiled/
    compressed formats are rejected with a log.
-   The software cursor is not shown while a direct-scanout buffer is scanning
-   out (no hardware cursor plane yet). Capture (`--screenshot`, control
+   While a direct-scanout buffer is scanning out, Lws drives the CRTC's
+   hardware cursor plane with a 64x64 ARGB8888 dumb-buffer arrow bitmap
+   (`drmModeSetCursor2` + `drmModeMoveCursor`) whenever the pointer is visible
+   and not locked; CPU composition/overview/`--no-cursor` hide the plane and
+   the canvas software cursor takes over. Capture (`--screenshot`, control
    `screenshot`, `wlr-screencopy`) calls the backend `capture_prepare` hook,
    which materializes the active direct LINEAR dmabuf into the top-level
    surface image without releasing it, so the composed capture matches the
@@ -400,7 +403,9 @@ that acceptance item remains unverified here.
 **Not implemented in P0-2 (documented gaps):** libinput/libseat (direct DRM
 master + existing `/dev/input` evdev/keymap are used instead; no logind/seat
 integration), multi-connector/multi-output, hotplug, VT switch pause/resume,
-hardware cursor plane, per-output rotation/scaling, and direct scanout for
+hardware cursor in CPU-composition mode (software cursor is drawn into the
+canvas; the hardware cursor plane is used only during direct scanout),
+per-output rotation/scaling, and direct scanout for
 multi-plane/YUV/tiled buffers (these fall back to CPU software import for
 supported linear RGB/YUV, or are rejected for tiled/compressed). Capture merges
 DRM direct-scanout LINEAR content on demand; parent-displayed GPU capture and

@@ -19,6 +19,8 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include <drm.h>
@@ -60,7 +62,30 @@ struct state {
   int sc_w, sc_h, sc_stride;
   bool sc_ready, sc_failed;
   bool want_screencopy;
+  const char *control;
 };
+
+static void control_move(const char *path, double x, double y) {
+  if (!path || !*path)
+    return;
+  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (fd < 0)
+    return;
+  struct sockaddr_un addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sun_family = AF_UNIX;
+  snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
+  if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+    char cmd[64];
+    int n = snprintf(cmd, sizeof(cmd), "move %.0f %.0f\n", x, y);
+    if (write(fd, cmd, (size_t)n) > 0) {
+      char reply[64];
+      ssize_t r = read(fd, reply, sizeof(reply));
+      (void)r;
+    }
+  }
+  close(fd);
+}
 
 static void wm_ping(void *data, struct xdg_wm_base *wm, uint32_t serial) {
   (void)data;
@@ -323,6 +348,8 @@ int main(int argc, char **argv) {
       st.virtio = false;
     else if (!strcmp(argv[i], "--screencopy"))
       st.want_screencopy = true;
+    else if (!strcmp(argv[i], "--control") && i + 1 < argc)
+      st.control = argv[++i];
     else if (!strcmp(argv[i], "--width") && i + 1 < argc)
       st.width = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--height") && i + 1 < argc)
@@ -370,6 +397,11 @@ int main(int argc, char **argv) {
   printf("dmabuf-direct-test: READY mode=%s released=%d\n",
          st.virtio ? "virtio-gpu" : "memfd", st.released);
   fflush(stdout);
+  if (st.control) {
+    control_move(st.control, (double)(st.width / 4), (double)(st.height / 4));
+    usleep(150000);
+    wl_display_roundtrip(st.display);
+  }
   if (st.want_screencopy && !run_screencopy(&st))
     return 1;
   sleep(2);

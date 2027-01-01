@@ -17,7 +17,7 @@
 #include <xdg-shell-server-protocol.h>
 #include <xdg-toplevel-icon-v1-server-protocol.h>
 
-#define LWS_VERSION "0.10.0"
+#define LWS_VERSION "0.11.0"
 #define LWS_MAX_INPUTS 24
 #define LWS_COLS 4
 
@@ -403,6 +403,10 @@ void lws_overview_key(struct lws *lws, uint32_t code, bool pressed);
 /* --- render.c --- */
 void lws_render_desktop(struct lws *lws);
 void lws_render_cursor(struct lws *lws);
+/* Render the arrow cursor into a transparent ARGB bitmap for a hardware
+ * cursor plane; returns the hotspot (tip) coordinates. */
+void lws_cursor_bitmap(uint32_t *pixels, int width, int height, int *hot_x,
+                       int *hot_y);
 void lws_render_frame(struct lws *lws);
 bool lws_render_capture(struct lws *lws, const char *path);
 void lws_ui_second(struct lws *lws);
