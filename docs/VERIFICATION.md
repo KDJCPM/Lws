@@ -238,7 +238,8 @@ tiled/压缩/YUV 或多 plane 软件导入；GPU 子表面恒在 CPU canvas 之�
 | `tests/compat-smoke.sh` | PASS |
 | `tests/dmabuf-feedback-smoke.sh` | PASS；headless 软件 feedback `table=12`（原 4），嵌套硬件仍 `table=38` |
 | `tests/dmabuf-yuv-smoke.sh` | **PASS**（详见下） |
-| `scripts/gpu-vkmark-test.sh` / `gpu-chain-test.sh` | 见 v0.8.0 基线；v0.9.0 改动不触及硬件路径（回归见下方 CI） |
+| `scripts/gpu-vkmark-test.sh` | PASS，Adreno 829，**12426 FPS** |
+| `scripts/gpu-chain-test.sh` | PASS，weston→A→B→vkmark，**9010 FPS**；overview/restore 正常 |
 
 `tests/dmabuf-yuv-smoke.sh` 实际输出：
 
@@ -749,7 +750,21 @@ DRM backend 未改动；v0.4.1 CI 会重新运行该 job。
 
 ## 发布
 
-- Release：[v0.8.0](https://github.com/KDJCPM/Lws/releases/tag/v0.8.0)
+- Release：[v0.9.0](https://github.com/KDJCPM/Lws/releases/tag/v0.9.0)
+- PR：[#3](https://github.com/KDJCPM/Lws/pull/3)（`feat/p1-1-yuv-software`）；合并
+  提交 `19879d421f45`；PR CI 运行
+  [53064621942](https://github.com/KDJCPM/Lws/actions/runs/53064621942) 全绿。
+- Tag 运行：
+  [53065064584](https://github.com/KDJCPM/Lws/actions/runs/53065064584)
+  （`19879d421f45`）：build-android、build-linux、drm-smoke、test、release 全部
+  成功（CI 中新增 dmabuf YUV smoke 步骤通过）。
+- Assets（Release 下载校验；Linux 包 `--version` = `Lws 0.9.0 (19879d421f45)`）：
+  - `lws-v0.9.0-linux-arm64.tar.gz` — 8,440,836 字节，SHA-256
+    `51c3c2f6639b8882906ce5b54edbd179e7df492234f9ffd61f34fe942c0b15fc`
+  - `lws-v0.9.0-android10-arm64.tar.gz` — 8,428,785 字节，SHA-256
+    `083fccb192b28d50428133b79bfbab2383edf69c07a47a1d2e27c294cade8ec8`
+  - `SHA256SUMS`、`CHANGELOG.md` 已更新为 v0.9.0（含 P1-1 未完成项与边界）。
+- v0.8.0 历史发布：[v0.8.0](https://github.com/KDJCPM/Lws/releases/tag/v0.8.0)
 - PR：[#2](https://github.com/KDJCPM/Lws/pull/2)（`feat/p0-2-drm-scanout`）；合并
   提交 `d1873bb53db9`；PR CI 运行
   [53061704219](https://github.com/KDJCPM/Lws/actions/runs/53061704219) 全绿
