@@ -102,6 +102,9 @@ struct lws_backend {
    * canvas before a screenshot/screencopy frame is composed (DRM direct
    * scanout only; parent-displayed GPU content remains unavailable). */
   void (*capture_prepare)(struct lws_backend *backend);
+  /* Optional hardware cursor update (DRM): called at repaint start before CPU
+   * composition/direct scanout so the cursor plane tracks pointer state. */
+  void (*update_cursor)(struct lws_backend *backend);
   /* Called when an lws_surface is destroyed, before its memory is freed, so
    * the backend can drop any GPU view still holding that surface pointer. */
   void (*dmabuf_surface_gone)(struct lws_backend *backend,

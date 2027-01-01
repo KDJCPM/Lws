@@ -398,7 +398,12 @@ int main(int argc, char **argv) {
          st.virtio ? "virtio-gpu" : "memfd", st.released);
   fflush(stdout);
   if (st.control) {
-    control_move(st.control, (double)(st.width / 4), (double)(st.height / 4));
+    /* Different positions for direct vs CPU mode so the VM test can assert
+     * hardware cursor movement in both paths. */
+    double mx = st.virtio ? (double)(st.width / 4) : (double)(st.width * 3 / 4);
+    double my = st.virtio ? (double)(st.height / 4)
+                          : (double)(st.height * 3 / 4);
+    control_move(st.control, mx, my);
     usleep(150000);
     wl_display_roundtrip(st.display);
   }

@@ -168,6 +168,11 @@ void lws_repaint_now(struct lws *lws) {
   }
   lws->repaint_pending = false;
 
+  /* Update a hardware cursor plane before deciding what to compose; the
+   * cursor is independent of the primary plane and of direct scanout. */
+  if (lws->backend && lws->backend->update_cursor)
+    lws->backend->update_cursor(lws->backend);
+
   struct lws_surface *visible = NULL;
   if (!lws->overview && lws->active && lws->active->mapped &&
       !lws->active->dead && lws->active->surface)

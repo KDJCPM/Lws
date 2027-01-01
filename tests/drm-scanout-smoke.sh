@@ -82,7 +82,7 @@ fi
 
 echo "-- CPU fallback (memfd dmabuf, KMS cannot import)"
 XDG_RUNTIME_DIR="$RT" WAYLAND_DISPLAY=wayland-0 \
-  "$TEST" --memfd --screencopy --width "$W" --height "$H" >"$OUT/fallback.log" 2>&1 &
+  "$TEST" --memfd --screencopy --control "$OUT/ctl" --width "$W" --height "$H" >"$OUT/fallback.log" 2>&1 &
 CPID=$!
 i=0
 while [ $i -lt 100 ]; do
@@ -99,6 +99,8 @@ grep -q 'dmabuf-direct-test: OK mode=memfd released=1' "$OUT/fallback.log" ||
   fail "CPU fallback did not release the client buffer after software import"
 grep -q 'SCREENCOPY OK mode=memfd' "$OUT/fallback.log" ||
   fail "screencopy did not capture the CPU-fallback content"
+grep -q 'hardware cursor shown at 767,575' "$LOG" ||
+  fail "hardware cursor did not track the pointer in CPU composition mode"
 
 kill -0 "$APID" 2>/dev/null || fail "Lws exited during scanout tests"
 kill -TERM "$APID" 2>/dev/null || true

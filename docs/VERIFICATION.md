@@ -1,23 +1,28 @@
-# 验证记录（v0.11.0：P0-2 硬件光标平面（partial））
+# 验证记录（v0.12.0：P0-2 硬件光标覆盖 CPU + 直扫）
 
-本页记录 Lws **v0.11.0** 的构建与测试证据。v0.11.0 在 v0.10.0 的直扫捕获合并
-基础上，为 DRM direct scanout 增加 64x64 ARGB8888 硬件光标平面
-（`drmModeSetCursor2`/`drmModeMoveCursor`），CPU 合成/overview/`--no-cursor`/
-pointer lock 时隐藏并用 canvas 软件光标。**仍未完成**：CPU 合成模式的硬件
-光标、libinput/libseat、多输出/热插拔、VT switch；P1-2 等仍未完成。
+本页记录 Lws **v0.12.0** 的构建与测试证据。v0.12.0 在 v0.11.0 的直扫硬件光标
+基础上，把 DRM cursor plane 扩展到**常规 CPU 合成**：`update_cursor` 后端钩子在
+每次 repaint 开始时更新 cursor plane；`lws->hw_cursor` 为真时
+`lws_render_cursor()` 不再把软件箭头画进 canvas；overview/`--no-cursor`/pointer
+lock/plane 不可用/退出时回退软件光标；捕获时临时绘制软件光标以包含可见指针。
+**仍未完成**：libinput/libseat、多输出/热插拔、VT switch、每输出缩放/旋转；
+P1-2 等仍未完成。
 
-**v0.11.0 新增**：
+**v0.12.0 新增**：
 
-- DRM 硬件光标：`drm_cursor_init` 创建 64x64 ARGB8888 dumb buffer（箭头位图由
-  `lws_cursor_bitmap()` 绘制），direct scanout 期间在指针可见且未锁定时
-  `drmModeSetCursor2` + `drmModeMoveCursor`；直扫结束/CPU present/overview/
-  `--no-cursor`/pointer lock 时隐藏；指针移动经 control `move` 触发更新。
-- VM 测试：`tests/drm-scanout-smoke.sh` 通过 control socket `move` 移动指针并
-  断言日志 `hardware cursor plane:` / `hardware cursor shown at`；直扫、screencopy
-  合并与 CPU 回退继续通过。
-- 版本 0.11.0；README/BACKENDS/DESIGN/VERIFICATION 更新。
+- 硬件光标双模式：`backend->update_cursor` 在 `lws_repaint_now()` 开头调用；
+  DRM `drm_cursor_update()` 不再要求 `direct.active`，CPU 合成与直扫均显示
+  cursor plane；`lws->hw_cursor` 抑制 canvas 软件光标；`drm_capture_prepare`
+  临时清除 `hw_cursor` 让捕获叠加软件光标；`drm_present`/`drm_direct_retire`
+  不再隐藏 cursor plane。
+- VM 测试：`drm-scanout-smoke.sh` 对直扫客户端 control `move 256 192`（断言
+  `hardware cursor shown at 255,191`）与 CPU 回退客户端 `move 768 576`（断言
+  `hardware cursor shown at 767,575`）都检查 cursor plane 更新；直扫、screencopy
+  像素与回退 release 继续通过。
+- 版本 0.12.0；README/BACKENDS/DESIGN/VERIFICATION 更新。
 
-**v0.10.0（历史）**：P2-1 DRM 直扫捕获合并（部分完成）。以下保留历史数据：
+**v0.11.0（历史）**：直扫硬件光标平面（partial）。**v0.10.0（历史）**：P2-1
+DRM 直扫捕获合并（部分完成）。以下保留历史数据：
 
 **v0.10.0 新增**：
 
@@ -115,18 +120,18 @@ Java；Android 10 包仍是标准无 root Wayland 合成器。
 
 - 工作流：[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
 - **Android 10 ARM64 包**（`debian:trixie` + NDK r27c）：
-  `make android` → `dist/lws-v0.11.0-android10-arm64.tar.gz`
+  `make android` → `dist/lws-v0.12.0-android10-arm64.tar.gz`
 - **Linux ARM64 包**（`debian:bookworm` + `gcc-aarch64-linux-gnu`，glibc 2.36 基线）：
-  `make linux` → `dist/lws-v0.11.0-linux-arm64.tar.gz`
+  `make linux` → `dist/lws-v0.12.0-linux-arm64.tar.gz`
 - 包结构不变：`lws/bin/lws`（RUNPATH `$ORIGIN/../lib`）+ `lws/lib/{liblws.so,
   libwayland-server.so, libwayland-client.so, libdrm.so*, libffi.so*}`；
   无 Android 显示库/Java。两个 build job 运行
   [`scripts/verify-package.sh`](../scripts/verify-package.sh)。
-- v0.4.0/0.4.1/0.5.0/0.6.0/0.7.0/0.8.0/0.9.0/0.10.0/0.11.0 新增协议/代码都在 `liblws.so` 内，不增加外部依赖；新 XML 来自
+- v0.4.0/0.4.1/0.5.0/0.6.0/0.7.0/0.8.0/0.9.0/0.10.0/0.11.0/0.12.0 新增协议/代码都在 `liblws.so` 内，不增加外部依赖；新 XML 来自
   wayland-protocols（MIT，`protocols/COPYING-wayland-protocols`）；核心
   `wl_data_device_manager` 来自 `third_party/wayland/wayland.xml`。
 
-当前发布：[v0.11.0](https://github.com/KDJCPM/Lws/releases/tag/v0.11.0)（SHA 见文末）。
+当前发布：[v0.12.0](https://github.com/KDJCPM/Lws/releases/tag/v0.12.0)（SHA 见文末）。
 
 ## v0.6.0 目标与实现（dmabuf v4 feedback + 父容器）
 
@@ -251,6 +256,40 @@ tiled/压缩/YUV 或多 plane 软件导入；GPU 子表面恒在 CPU canvas 之�
 `--screenshot`/`--record` 包含软件导入 dmabuf，但不包含父合成器直接显示的 GPU
 画面。`weston-simple-dmabuf-egl` 的隐式 modifier 兼容路径会原样转发给父
 合成器；v4 feedback 本身绝不广告 INVALID modifier。
+
+## v0.12.0：P0-2 硬件光标双模式验证
+
+**QEMU virtio-gpu VM**（`tests/drm-scanout-smoke.sh`）：
+
+```
+=== DRM VM: scanout smoke ===
+SCANOUT_EXIT=0
+== drm scanout smoke ==
+-- direct scanout (virtio-gpu dmabuf)
+dmabuf-direct-test: READY mode=virtio-gpu released=0
+-- CPU fallback (memfd dmabuf, KMS cannot import)
+dmabuf-direct-test: READY mode=memfd released=1
+drm scanout smoke: PASS (direct KMS scanout + hardware cursor + screencopy merge + CPU fallback; screenshot 31971 bytes)
+```
+
+- 直扫模式：control `move 256 192` → 日志 `hardware cursor shown at 255,191`；
+  `drmModeSetCursor2`/`drmModeMoveCursor` 成功；screencopy 仍 `SCREENCOPY OK`。
+- CPU 回退模式：control `move 768 576` → 日志 `hardware cursor shown at 767,575`；
+  说明常规 CPU 合成下 cursor plane 也随指针更新（此前仅直扫模式）；
+  `SCREENCOPY OK mode=memfd` 且 `released=1`。
+- 捕获：`capture_prepare` 临时清除 `hw_cursor` 并叠加软件光标，因此直扫/回退
+  的 screencopy 均包含可见指针；cursor plane 本身不参与 screencopy。
+- DRM Lws 正常 `LWS_EXIT=0`；syncobj smoke + A→B 父链继续通过。
+
+**Host 回归**：569 checks PASS、25 interfaces、compat PASS、dmabuf feedback
+（`table=12`）PASS、YUV smoke PASS；Adreno 829 vkmark PASS（本次运行 5.1k/3.9k
+FPS，较此前 11-14k 低，嵌套路径未改动，疑似环境/GPU 波动；不以该次数据作
+性能结论）。
+
+**未完成（P0-2 及之后）**：libinput/libseat、多 connector/多输出、热插拔、
+VT switch、每输出缩放/旋转；无 overlay/EGL；直扫仅单顶层 LINEAR dmabuf；
+P1-2 任意 z 序、P1-1 tiled/压缩零拷贝、P2-1 父链 GPU 直显捕获/多输出捕获/
+`--record` 直扫帧未实现；P2-2 判定不实现。
 
 ## v0.11.0：P0-2 硬件光标平面验证
 
@@ -821,7 +860,7 @@ DRM backend 未改动；v0.4.1 CI 会重新运行该 job。
 - `--screenshot`/`--record` 不包含父合成器直接显示的 GPU 画面；GPU 验证使用
   父合成器截图（`weston --debug` + `weston-screenshooter`）。
 
-## 未实现/限制（v0.11.0）
+## 未实现/限制（v0.12.0）
 
 - DRM/headless 默认 CPU 软件合成（dumb + wl_shm）；dmabuf 软件导入支持线性
   RGB 与线性 YUV（YUYV/UYVY、NV12/NV21、平面 4:2:0/4:2:2，BT.601），多 plane/

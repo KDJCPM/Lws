@@ -1147,7 +1147,6 @@ static void drm_direct_clear(struct drm_state *st, struct drm_direct *d,
 static void drm_direct_retire(struct drm_state *st) {
   if (!st || !st->direct.active)
     return;
-  drm_cursor_hide(st);
   if (st->retiring.active)
     drm_direct_clear(st, &st->retiring, true, true);
   st->retiring = st->direct;
@@ -1229,15 +1228,16 @@ static void drm_cursor_hide(struct drm_state *st) {
   } else {
     st->cursor.shown = false;
   }
+  if (st->lws)
+    st->lws->hw_cursor = false;
 }
 
 static void drm_cursor_update(struct drm_state *st) {
   if (!st || st->magic != DRM_STATE_MAGIC || !st->cursor.ready || !st->lws)
     return;
   struct lws *lws = st->lws;
-  bool show = st->direct.active && !lws->quitting && !lws->overview &&
-              !lws->config.no_cursor && lws->pointer_visible &&
-              !lws_pointer_ext_locked(lws);
+  bool show = !lws->quitting && !lws->config.no_cursor &&
+              lws->pointer_visible && !lws_pointer_ext_locked(lws);
   if (!show) {
     drm_cursor_hide(st);
     return;
@@ -1259,6 +1259,7 @@ static void drm_cursor_update(struct drm_state *st) {
       drm_dbg(st, "hardware cursor SetCursor2 failed: %s; using CPU cursor",
               strerror(errno));
       st->cursor.ready = false;
+      lws->hw_cursor = false;
       return;
     }
     st->cursor.shown = true;
@@ -1275,6 +1276,14 @@ static void drm_cursor_update(struct drm_state *st) {
         drm_dbg(st, "hardware cursor shown at %d,%d", x, y);
     }
   }
+  lws->hw_cursor = true;
+}
+
+static void drm_update_cursor(struct lws_backend *backend) {
+  struct drm_state *st = backend ? backend->ctx : NULL;
+  if (!st || st->magic != DRM_STATE_MAGIC || !st->lws || st->fatal)
+    return;
+  drm_cursor_update(st);
 }
 
 static void drm_cursor_init(struct drm_state *st) {
@@ -1339,6 +1348,8 @@ static void drm_cursor_release(struct drm_state *st) {
   if (!st)
     return;
   drm_cursor_hide(st);
+  if (st->lws)
+    st->lws->hw_cursor = false;
   if (st->cursor.map)
     munmap(st->cursor.map, (size_t)st->cursor.size);
   st->cursor.map = NULL;
@@ -1442,7 +1453,13 @@ static bool drm_scanout_dmabufs(struct lws_backend *backend,
 
 static void drm_capture_prepare(struct lws_backend *backend) {
   struct drm_state *st = backend ? backend->ctx : NULL;
-  if (!st || st->magic != DRM_STATE_MAGIC || !st->lws || st->lws->overview)
+  if (!st || st->magic != DRM_STATE_MAGIC || !st->lws)
+    return;
+  /* The hardware cursor lives on a KMS plane, not in the CPU canvas; make the
+   * capture compose the software cursor at the same hotspot so the captured
+   * pixels include the visible cursor. The plane itself is left untouched. */
+  st->lws->hw_cursor = false;
+  if (st->lws->overview)
     return;
   if (st->direct.active && st->direct.surface && st->direct.dmabuf &&
       st->lws->active &&
@@ -1572,7 +1589,6 @@ static bool drm_present(struct lws_backend *backend, const uint32_t *pixels,
     return false;
   if (st->fatal)
     return false;
-  drm_cursor_hide(st);
   if (!pixels || width <= 0 || height <= 0 || stride < width) {
     drm_log("invalid present arguments: %dx%d, stride %d", width, height,
             stride);
@@ -1682,6 +1698,8 @@ static void drm_detach(struct lws_backend *backend) {
     wl_event_source_remove(st->source);
     st->source = NULL;
   }
+  if (st->lws)
+    st->lws->hw_cursor = false;
   st->lws = NULL;
 }
 
@@ -1938,6 +1956,7 @@ bool lws_drm_backend_open(struct lws_backend *backend,
   backend->destroy = drm_destroy;
   backend->scanout_dmabufs = drm_scanout_dmabufs;
   backend->capture_prepare = drm_capture_prepare;
+  backend->update_cursor = drm_update_cursor;
   backend->dmabuf_surface_gone = drm_dmabuf_surface_gone;
   ok = true;
 
