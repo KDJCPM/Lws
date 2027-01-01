@@ -676,7 +676,22 @@ DRM backend 未改动；v0.4.1 CI 会重新运行该 job。
 
 ## 发布
 
-- Release：[v0.7.0](https://github.com/KDJCPM/Lws/releases/tag/v0.7.0)
+- Release：[v0.8.0](https://github.com/KDJCPM/Lws/releases/tag/v0.8.0)
+- PR：[#2](https://github.com/KDJCPM/Lws/pull/2)（`feat/p0-2-drm-scanout`）；合并
+  提交 `d1873bb53db9`；PR CI 运行
+  [53061704219](https://github.com/KDJCPM/Lws/actions/runs/53061704219) 全绿
+  （DRM VM 同时通过 syncobj + scanout smoke）。
+- Tag 运行：
+  [53062352306](https://github.com/KDJCPM/Lws/actions/runs/53062352306)
+  （`d1873bb53db9`）：build-android、build-linux、drm-smoke、test、release 全部
+  成功。
+- Assets（Release 下载校验；Linux 包 `--version` = `Lws 0.8.0 (d1873bb53db9)`）：
+  - `lws-v0.8.0-linux-arm64.tar.gz` — 8,439,616 字节，SHA-256
+    `5699e9face33d8a675c70fb8dd89aeb3aacc8e79b680f2c689fc27c49d9c42a2`
+  - `lws-v0.8.0-android10-arm64.tar.gz` — 8,426,720 字节，SHA-256
+    `85ce9ec7949af360199292dfdbd4f5d56dae10c35da287e54f1ce4bf700efc0b`
+  - `SHA256SUMS`、`CHANGELOG.md` 已更新为 v0.8.0（含 P0-2 未完成项与边界）。
+- v0.7.0 历史发布：[v0.7.0](https://github.com/KDJCPM/Lws/releases/tag/v0.7.0)
 - PR：[#1](https://github.com/KDJCPM/Lws/pull/1)（`feat/p0-1-syncobj`）；合并提交
   `271d602c6038`；PR CI 运行
   [53057717972](https://github.com/KDJCPM/Lws/actions/runs/53057717972) 全绿（含
