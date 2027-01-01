@@ -106,6 +106,7 @@ static void collect_visible_dmabufs(struct lws *lws, struct lws_surface *surface
                                     int ox, int oy, bool is_top,
                                     struct lws_dmabuf_view *views,
                                     size_t *nviews, bool *has_cpu,
+                                    bool *cpu_above_dmabuf, bool *seen_dmabuf,
                                     int depth) {
   if (!lws || !surface || surface->destroyed || depth > 16)
     return;
@@ -129,14 +130,21 @@ static void collect_visible_dmabufs(struct lws *lws, struct lws_surface *surface
     }
   } else if (surface->image || surface->has_content) {
     *has_cpu = true;
+    /* Bottom-to-top traversal: if a CPU surface appears after a dmabuf surface,
+     * it sits above the GPU content and needs real z-order composition. */
+    if (*seen_dmabuf)
+      *cpu_above_dmabuf = true;
   }
+  if (surface->dmabuf)
+    *seen_dmabuf = true;
   struct lws_subsurface *sub;
   wl_list_for_each(sub, &surface->children, link) {
     struct lws_surface *child = sub->surface;
     if (!child)
       continue;
     collect_visible_dmabufs(lws, child, ox + sub->x, oy + sub->y, false,
-                            views, nviews, has_cpu, depth + 1);
+                            views, nviews, has_cpu, cpu_above_dmabuf,
+                            seen_dmabuf, depth + 1);
   }
 }
 
@@ -184,9 +192,11 @@ void lws_repaint_now(struct lws *lws) {
   struct lws_dmabuf_view views[LWS_MAX_DMABUF_VIEWS];
   size_t nviews = 0;
   bool has_cpu_child = false;
+  bool cpu_above_dmabuf = false;
+  bool seen_dmabuf = false;
   if (visible)
     collect_visible_dmabufs(lws, visible, 0, 0, true, views, &nviews,
-                            &has_cpu_child, 0);
+                            &has_cpu_child, &cpu_above_dmabuf, &seen_dmabuf, 0);
   /* GPU subsurfaces are always above the parent CPU surface. If a dmabuf view
    * covers the whole output, the CPU canvas is completely hidden, so skip CPU
    * composition even when the top-level itself is a shm window (this is the
@@ -202,9 +212,45 @@ void lws_repaint_now(struct lws *lws) {
     }
   }
   bool direct_backend = lws->backend && lws->backend->scanout_dmabufs;
+  bool nested_gpu = lws->backend && lws->backend->sync_dmabufs;
+  bool zorder_fallback = false;
+  if (nested_gpu && cpu_above_dmabuf && nviews > 0) {
+    /* GPU subsurfaces always render above the nested compositor's CPU canvas.
+     * If the surface tree puts CPU content above a linear dmabuf, fall back to
+     * software import for all dmabuf views so the CPU tree reproduces the
+     * requested z-order. Tiled/compressed buffers cannot be read back, so they
+     * keep the GPU path (documented limitation). */
+    bool all_soft = true;
+    for (size_t i = 0; i < nviews; i++)
+      if (!lws_dmabuf_software_importable(views[i].buffer)) {
+        all_soft = false;
+        break;
+      }
+    if (all_soft) {
+      zorder_fallback = true;
+      if (!lws->zorder_fallback_logged) {
+        lws_log(lws, "dmabuf: CPU content above linear GPU surface; falling "
+                     "back to software composition for z-order");
+        lws->zorder_fallback_logged = true;
+      }
+    }
+  }
+  if (!zorder_fallback)
+    lws->zorder_fallback_logged = false;
   bool need_cpu = !visible || !visible->dmabuf || has_cpu_child;
-  if (full_cover)
+  if (full_cover && !zorder_fallback)
     need_cpu = false;
+  if (zorder_fallback) {
+    /* Remove the parent GPU subsurfaces first, then materialize every linear
+     * dmabuf view as a CPU image so the tree order (bottom-to-top) is honored. */
+    if (lws->backend->sync_dmabufs)
+      (void)lws->backend->sync_dmabufs(lws->backend, NULL, 0);
+    for (size_t i = 0; i < nviews; i++)
+      if (views[i].surface)
+        (void)lws_surface_fallback_software(views[i].surface);
+    need_cpu = true;
+    full_cover = false;
+  }
   if (direct_backend) {
     /* Direct KMS scanout is only possible for a single fullscreen top-level
      * dmabuf with no CPU content. Anything else falls back to software import
@@ -223,7 +269,7 @@ void lws_repaint_now(struct lws *lws) {
     need_cpu = true;
   }
   bool sync_ok = true;
-  if (lws->backend && lws->backend->sync_dmabufs)
+  if (!zorder_fallback && lws->backend && lws->backend->sync_dmabufs)
     sync_ok = lws->backend->sync_dmabufs(lws->backend,
                                          nviews ? views : NULL, nviews);
   if (!sync_ok)

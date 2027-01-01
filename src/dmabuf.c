@@ -203,6 +203,43 @@ void lws_dmabuf_parent_released(struct lws_dmabuf_buffer *buf) {
   dmabuf_maybe_free(buf);
 }
 
+bool lws_dmabuf_software_importable(const struct lws_dmabuf_buffer *b) {
+  if (!b)
+    return false;
+  if (b->modifier != (uint64_t)DRM_FORMAT_MOD_LINEAR &&
+      b->modifier != (uint64_t)DRM_FORMAT_MOD_INVALID)
+    return false;
+  int planes = 0;
+  switch (b->format) {
+  case DRM_FORMAT_ARGB8888:
+  case DRM_FORMAT_XRGB8888:
+  case DRM_FORMAT_ABGR8888:
+  case DRM_FORMAT_XBGR8888:
+  case DRM_FORMAT_YUYV:
+  case DRM_FORMAT_UYVY:
+    planes = 1;
+    break;
+  case DRM_FORMAT_NV12:
+  case DRM_FORMAT_NV21:
+    planes = 2;
+    break;
+  case DRM_FORMAT_YUV420:
+  case DRM_FORMAT_YVU420:
+  case DRM_FORMAT_YUV422:
+  case DRM_FORMAT_YVU422:
+    planes = 3;
+    break;
+  default:
+    return false;
+  }
+  if (b->nplanes != planes)
+    return false;
+  for (int i = 0; i < planes; i++)
+    if (b->fds[i] < 0)
+      return false;
+  return true;
+}
+
 struct lws_dmabuf_buffer *lws_dmabuf_from_resource(struct wl_resource *buffer) {
   if (!buffer || !g_buffers_ready)
     return NULL;

@@ -1,12 +1,29 @@
-# 验证记录（v0.12.0：P0-2 硬件光标覆盖 CPU + 直扫）
+# 验证记录（v0.13.0：P1-2 线性 dmabuf CPU/GPU z 序回退，partial）
 
-本页记录 Lws **v0.12.0** 的构建与测试证据。v0.12.0 在 v0.11.0 的直扫硬件光标
-基础上，把 DRM cursor plane 扩展到**常规 CPU 合成**：`update_cursor` 后端钩子在
-每次 repaint 开始时更新 cursor plane；`lws->hw_cursor` 为真时
-`lws_render_cursor()` 不再把软件箭头画进 canvas；overview/`--no-cursor`/pointer
-lock/plane 不可用/退出时回退软件光标；捕获时临时绘制软件光标以包含可见指针。
-**仍未完成**：libinput/libseat、多输出/热插拔、VT switch、每输出缩放/旋转；
-P1-2 等仍未完成。
+本页记录 Lws **v0.13.0** 的构建与测试证据。v0.13.0 在 v0.12.0 的硬件光标与
+v0.8.0 的 DRM 直扫基础上，为嵌套 GPU 直通增加 z 序回退：当表面树中 CPU 内容
+位于 LINEAR dmabuf 之上时，移除父 GPU 子表面、把线性 dmabuf 软件导入 CPU image
+并按树自底向上合成；tiled/压缩 dmabuf 不能读回，仍保留 GPU 路径。**P1-2 仍为
+部分完成**：无 EGL/GBM 零拷贝混合合成；P0-2 剩余项仍未完成。
+
+**v0.13.0 新增**：
+
+- `lws_dmabuf_software_importable()` 判定 LINEAR RGB/YUV 与 plane 数；
+  `collect_visible_dmabufs()` 按自底向上顺序追踪 CPU 内容是否位于 dmabuf 之上；
+  `lws_repaint_now()` 在嵌套 GPU 后端且全部 dmabuf 可软件导入时：
+  `sync_dmabufs(NULL,0)` 移除父 GPU 子表面 → `lws_surface_fallback_software()`
+  物化各 dmabuf → CPU 合成；日志
+  `dmabuf: CPU content above linear GPU surface; falling back to software
+  composition for z-order`（限频）。
+- 全屏 GPU 遮挡优化保持（CPU 仅在其下方时仍走 GPU 快路径）；DRM/headless 本来
+  即 CPU 合成，不受影响；tiled/压缩 dmabuf 仍保留 GPU 路径（限制）。
+- 新增 `tests/test_zorder.c`（shm 红顶 + dmabuf 绿子表面 @200,150 400x300 +
+  shm 蓝子表面 @320,220 160x120，位于 dmabuf 之上）与 `tests/zorder-smoke.sh`
+  （headless A → nested B → 客户端；截图断言重叠处 (400,280) 为蓝、仅 dmabuf
+  处为绿）；纳入 CI test job。
+- 版本 0.13.0；README/BACKENDS/DESIGN/VERIFICATION 更新。
+
+**v0.12.0（历史）**：P0-2 硬件光标 CPU+直扫。以下保留历史数据：
 
 **v0.12.0 新增**：
 
@@ -120,18 +137,18 @@ Java；Android 10 包仍是标准无 root Wayland 合成器。
 
 - 工作流：[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
 - **Android 10 ARM64 包**（`debian:trixie` + NDK r27c）：
-  `make android` → `dist/lws-v0.12.0-android10-arm64.tar.gz`
+  `make android` → `dist/lws-v0.13.0-android10-arm64.tar.gz`
 - **Linux ARM64 包**（`debian:bookworm` + `gcc-aarch64-linux-gnu`，glibc 2.36 基线）：
-  `make linux` → `dist/lws-v0.12.0-linux-arm64.tar.gz`
+  `make linux` → `dist/lws-v0.13.0-linux-arm64.tar.gz`
 - 包结构不变：`lws/bin/lws`（RUNPATH `$ORIGIN/../lib`）+ `lws/lib/{liblws.so,
   libwayland-server.so, libwayland-client.so, libdrm.so*, libffi.so*}`；
   无 Android 显示库/Java。两个 build job 运行
   [`scripts/verify-package.sh`](../scripts/verify-package.sh)。
-- v0.4.0/0.4.1/0.5.0/0.6.0/0.7.0/0.8.0/0.9.0/0.10.0/0.11.0/0.12.0 新增协议/代码都在 `liblws.so` 内，不增加外部依赖；新 XML 来自
+- v0.4.0/0.4.1/0.5.0/0.6.0/0.7.0/0.8.0/0.9.0/0.10.0/0.11.0/0.12.0/0.13.0 新增协议/代码都在 `liblws.so` 内，不增加外部依赖；新 XML 来自
   wayland-protocols（MIT，`protocols/COPYING-wayland-protocols`）；核心
   `wl_data_device_manager` 来自 `third_party/wayland/wayland.xml`。
 
-当前发布：[v0.12.0](https://github.com/KDJCPM/Lws/releases/tag/v0.12.0)（SHA 见文末）。
+当前发布：[v0.13.0](https://github.com/KDJCPM/Lws/releases/tag/v0.13.0)（SHA 见文末）。
 
 ## v0.6.0 目标与实现（dmabuf v4 feedback + 父容器）
 
@@ -256,6 +273,40 @@ tiled/压缩/YUV 或多 plane 软件导入；GPU 子表面恒在 CPU canvas 之�
 `--screenshot`/`--record` 包含软件导入 dmabuf，但不包含父合成器直接显示的 GPU
 画面。`weston-simple-dmabuf-egl` 的隐式 modifier 兼容路径会原样转发给父
 合成器；v4 feedback 本身绝不广告 INVALID modifier。
+
+## v0.13.0：P1-2 线性 dmabuf z 序回退验证
+
+**Host（headless A → nested B → 混合 shm/dmabuf 客户端）**：
+
+```
+== dmabuf z-order fallback smoke ==
+PASS z-order nested fallback (800x600, blue child above dmabuf)
+z-order smoke: PASS
+```
+
+- A：headless Lws（dv4 软件 feedback + subcompositor，800x600）；B：nested Lws
+  绑定 A 的 dmabuf v4（`GPU dmabuf pass-through ready`）。
+- 客户端：红色 shm 顶层（800x600）、绿色 dmabuf 子表面（400x300 @200,150）、
+  蓝色 shm 子表面（160x120 @320,220，创建顺序在 dmabuf 之后 = 在其上）。
+- 旧行为：B 的 GPU 子表面在 A 中位于 B 顶层 shm 之上 → 重叠区域 (400,280) 为
+  绿；新行为：B 检测 CPU 内容在 dmabuf 之上，记录
+  `falling back to software composition for z-order`，移除父 GPU 子表面并软件
+  合成 → 截图 (50,50) 红、(250,180) 绿、(400,280) **蓝**、(560,400) 绿，
+  全部断言通过；A/B 日志无协议错误。
+- 回归：`gpu-chain-test.sh`（weston→A→B→vkmark）PASS（Adreno 829，8277 FPS，
+  overview/restore 正常）；说明全屏 GPU 遮挡快路径未被 z 序回退影响。
+- Host 套件：569 checks PASS、25 interfaces、compat PASS、dmabuf feedback
+  （`table=12`）PASS、YUV smoke PASS；CI 新增 z-order smoke 步骤。
+
+**P1-2 未完成/边界**：
+
+- 仅 LINEAR RGB/YUV dmabuf 可软件回退；tiled/压缩 dmabuf 不能读回，仍保留
+  “GPU 子表面在 CPU 之上”的旧行为（文档已明确）。
+- 回退为 CPU 软件合成（非零拷贝）；未实现基于 EGL/GBM 的任意 GPU/CPU 交错
+  零拷贝合成。
+- P0-2 剩余：libinput/libseat、多输出/热插拔、VT switch、每输出变换；P2-1
+  父链 GPU 直显捕获/多输出捕获/`--record` 直扫帧；P1-1 tiled/压缩零拷贝；
+  P2-2 判定不实现。
 
 ## v0.12.0：P0-2 硬件光标双模式验证
 
@@ -860,7 +911,7 @@ DRM backend 未改动；v0.4.1 CI 会重新运行该 job。
 - `--screenshot`/`--record` 不包含父合成器直接显示的 GPU 画面；GPU 验证使用
   父合成器截图（`weston --debug` + `weston-screenshooter`）。
 
-## 未实现/限制（v0.12.0）
+## 未实现/限制（v0.13.0）
 
 - DRM/headless 默认 CPU 软件合成（dumb + wl_shm）；dmabuf 软件导入支持线性
   RGB 与线性 YUV（YUYV/UYVY、NV12/NV21、平面 4:2:0/4:2:2，BT.601），多 plane/
@@ -872,8 +923,9 @@ DRM backend 未改动；v0.4.1 CI 会重新运行该 job。
 - P0-2 剩余：libinput/libseat、多输出/connector、热插拔、VT switch、硬件光标
   平面、每输出缩放/旋转；无 EGL/GL 合成器，多窗口/遮挡/overview 走 CPU。
 - 硬件 dmabuf 直通仅嵌套后端 + dmabuf v3/v4 父合成器；支持顶层/子表面、
-  多 plane/多 fd、v4 feedback；dmabuf 子表面无 CPU 回退、无客户端 tranche 重排；
-  GPU 子表面恒在 CPU canvas 之上。
+  多 plane/多 fd、v4 feedback；无客户端 tranche 重排。CPU 内容位于 LINEAR
+  dmabuf 之上时回退软件合成（P1-2 partial）；tiled/压缩 GPU 子表面仍恒在 CPU
+  canvas 之上。
 - 显式同步仅对 linux-dmabuf 生效；DRM 设备无 timeline syncobj 时/父未提供时
   不广告；CPU 导入的 acquire 等待有 2 秒上限（超时记录后继续，避免死锁）；
   父转发在父为 Lws（VM 内验证）时路径已跑通，weston 13 等旧父走 buffer release

@@ -1,6 +1,6 @@
 # Standard display backends
 
-Lws v0.12.0 is a standard Wayland compositor. It has no SurfaceFlinger/libgui
+Lws v0.13.0 is a standard Wayland compositor. It has no SurfaceFlinger/libgui
 code, does not require root, and never stops Android services. Display output
 comes from one of three backends selected with `--backend` (or `LWS_BACKEND`).
 On top of the backends Lws exposes a set of standard protocols; in nested mode
@@ -294,6 +294,16 @@ CPU canvas (`surface_import_dmabuf_software` in `src/surface.c`):
   logged once per surface as `dmabuf: software import rejected format ...
   modifier ... planes ...` (no crash; the window stays blank until a supported
   buffer arrives). No GPU-driver-specific hardcoding is used.
+- Z-order fallback (`lws_repaint_now`): bottom-to-top traversal detects a CPU
+  surface (image/has_content) appearing above a dmabuf view. For the nested GPU
+  backend, if every such dmabuf is software-importable (LINEAR RGB/YUV), Lws
+  removes the parent GPU subsurfaces (`sync_dmabufs(NULL,0)`), materializes all
+  views with `lws_surface_fallback_software()` and composes the tree on the CPU,
+  so CPU children above GPU content render correctly (software, not zero-copy).
+  Tiled/compressed dmabufs cannot be read back and keep the GPU path; a
+  full-output GPU view with only CPU content below it still uses the fast
+  full-cover path. Log: `dmabuf: CPU content above linear GPU surface; falling
+  back to software composition for z-order`.
 - This makes Lws a usable nested-compositor parent on every backend: for example
   headless A → nested Lws B → GPU client with LINEAR dmabufs is displayed by A
   through software import and covered by `tests/dmabuf-feedback-smoke.sh`;

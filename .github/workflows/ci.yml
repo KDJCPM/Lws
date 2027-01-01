@@ -174,6 +174,12 @@ jobs:
           tests/dmabuf-yuv-smoke.sh output/host/lws/bin/lws \
           output/host/test-dmabuf-yuv "$PWD/tests/out-dmabuf-yuv"
 
+    - name: dmabuf z-order fallback smoke test (nested Lws A -> B -> mixed shm/dmabuf client)
+      run: |
+        LWS_TEST_OUT="$PWD/tests/out-zorder" \
+          tests/zorder-smoke.sh output/host/lws/bin/lws \
+          output/host/test-zorder "$PWD/tests/out-zorder"
+
     - name: Download Android package
       uses: actions/download-artifact@v4
       with:

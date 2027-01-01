@@ -23,8 +23,19 @@ Lws **不要求 root**，不会停止 SurfaceFlinger/composer，也不依赖 And
 
 仓库：<https://github.com/KDJCPM/Lws>  
 作者：<https://github.com/KDJCPM>  
-发布：[v0.12.0](https://github.com/KDJCPM/Lws/releases/tag/v0.12.0) · CI：[Actions](https://github.com/KDJCPM/Lws/actions)
+发布：[v0.13.0](https://github.com/KDJCPM/Lws/releases/tag/v0.13.0) · CI：[Actions](https://github.com/KDJCPM/Lws/actions)
 
+> **v0.13.0 — P1-2 线性 dmabuf 的 CPU/GPU z 序回退（partial）**：嵌套 GPU 直通
+> 发现表面树中有 CPU 内容位于 LINEAR dmabuf 之上时，自动移除父 GPU 子表面并把
+> 所有 LINEAR dmabuf 软件导入 CPU image，按表面树自底向上合成，从而在
+> `Lws A → Lws B → 混合 shm/dmabuf 客户端` 链路中正确呈现 CPU 子表面压在
+> GPU 内容之上（此前 GPU 子表面恒在顶层 CPU 之上）。全屏 GPU 遮挡优化保持；
+> tiled/压缩 dmabuf 不能读回，仍保留原 GPU 路径（明确限制）。新增
+> `tests/test-zorder.c` + `tests/zorder-smoke.sh`（A→B 嵌套，shm 红顶 + dmabuf
+> 绿子表面 + shm 蓝子表面在其上；截图断言重叠处为蓝）并纳入 CI。
+> **未完成**：P1-2 的任意外观/零拷贝混合 z 序（需 EGL/GBM 合成）、P0-2 剩余
+> （libinput/libseat、多输出/热插拔、VT switch、每输出变换）仍未实现。
+>
 > **v0.12.0 — P0-2 硬件光标覆盖 CPU + 直扫模式**：DRM 后端在常规 CPU 合成与
 > direct scanout 下都使用 64x64 ARGB8888 硬件光标平面（`drmModeSetCursor2`/
 > `drmModeMoveCursor`）；`lws_render_cursor()` 在硬件光标活跃时不再把软件箭头
@@ -258,7 +269,7 @@ bin/lws
 
 ```sh
 # 解压 Linux ARM64 或 Android 10 ARM64 包
-tar -xzf lws-v0.12.0-linux-arm64.tar.gz
+tar -xzf lws-v0.13.0-linux-arm64.tar.gz
 
 # 方式一：环境变量（类似 WLR_BACKENDS=wayland）
 LWS_BACKEND=wayland ./lws/bin/lws
@@ -274,7 +285,7 @@ LWS_BACKEND=wayland ./lws/bin/lws
 `wayland-0` 冲突）：
 
 ```
-Lws 0.12.0 wayland 1080x570
+Lws 0.13.0 wayland 1080x570
 Wayland socket: /run/user/1000/lws-0
 ```
 
@@ -463,9 +474,9 @@ v0.2.0 通过 `libgui.so` 的私有 ABI 在 SurfaceFlinger 里创建 root layer�
 （`make check` 跑 569 项套件）：
 
 - **Android 10 ARM64**（`debian:trixie` + Android NDK r27c）：
-  `make android` → `dist/lws-v0.12.0-android10-arm64.tar.gz`；
+  `make android` → `dist/lws-v0.13.0-android10-arm64.tar.gz`；
 - **Linux ARM64**（`debian:bookworm` + `gcc-aarch64-linux-gnu`，glibc 2.36 基线）：
-  `make linux` → `dist/lws-v0.12.0-linux-arm64.tar.gz`；
+  `make linux` → `dist/lws-v0.13.0-linux-arm64.tar.gz`；
 - **Host x86-64**（测试用）：`make host` → `output/host/lws/`；
 - 两个包都走 `scripts/verify-package.sh`：AArch64 ELF、RUNPATH
   `$ORIGIN/../lib`、非系统 `NEEDED` 全部在 `lib/`、包内无 Java/Android 显示库。
@@ -576,8 +587,9 @@ Wayland、GPU/dmabuf 直通、协议和后端依赖链的设计见
     `DRM_FORMAT_MOD_INVALID`）仍兼容：隐式 modifier 会原样转发给父合成器或尝试
     软件映射；v4 feedback 本身只广告有效显式 modifier。
   - 若某个 dmabuf 子表面覆盖整个 output，Lws 可跳过被完全遮挡的 CPU underlay；
-    CPU 内容绘制在 GPU 子表面**之上**的任意叠放顺序不支持（GPU 子表面始终位于
-    Lws CPU canvas 之上）。
+    嵌套 GPU 直通下若 CPU 内容位于**线性** dmabuf 之上，Lws 回退为把全部线性
+    dmabuf 软件导入 CPU image 并按表面树合成（正确 z 序、非零拷贝）；tiled/
+    压缩 dmabuf 不能读回，仍可能位于 CPU 内容之上（限制）。
   - 未实现（P0-2 剩余）：libinput/libseat（仍为直接 open DRM master + 现有
     `/dev/input` evdev/内置 keymap）、多 connector/多输出、热插拔、VT switch
     暂停/恢复、硬件光标平面、每输出旋转/缩放；direct scanout 仅单顶层 XRGB/
@@ -587,7 +599,8 @@ Wayland、GPU/dmabuf 直通、协议和后端依赖链的设计见
     `--record` 仍只录 CPU 帧。
   - 未实现（P1/P2）：P1-1 的 tiled/压缩 modifier 零拷贝与更完整 DRM
     format/modifier 能力表校验（当前对 LINEAR RGB/YUV 支持，tiled/压缩明确拒绝、
-    记录日志；无驱动硬编码）；GPU/CPU 任意 z 序（P1-2）；P2-1 的父链 GPU 直显
+    记录日志；无驱动硬编码）；P1-2 仅支持线性 dmabuf 的 CPU 上层回退（tiled/
+    压缩不能用软件 z 序，需 EGL/GBM 合成）；P2-1 的父链 GPU 直显
     捕获合并（DRM 直扫 LINEAR 合并已实现，父合成器直接显示内容与多输出语义
     未实现）；`wp_linux_dmabuf_feedback_v1` 客户端自定义 tranche 重排（P2-2）
     判定收益不足、不实现（仅转发父反馈）。

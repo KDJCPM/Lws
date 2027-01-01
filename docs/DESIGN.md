@@ -249,6 +249,11 @@ composing; the DRM backend re-imports the active direct LINEAR dmabuf into its
 surface image without releasing it, so the captured pixels match the visible
 output. `--record` and parent-displayed nested GPU content still exclude direct
 GPU frames.
+`tests/zorder-smoke.sh` runs in the host test job: headless A → nested B → a
+client with a red shm top-level, a green dmabuf subsurface and a blue shm
+subsurface above it. B must log the z-order fallback, remove its parent GPU
+subsurfaces and software-compose the tree; A's screenshot must show blue over
+green at the overlap. Tiled/compressed dmabufs cannot take this fallback.
 `tests/dmabuf-yuv-smoke.sh` runs in the host test job: headless Lws advertises 12
 LINEAR software formats; every advertised format must be accepted with the right
 plane count (NV12/NV21 2 planes, YUV420/422 3 planes, packed 1 plane); NV12 and

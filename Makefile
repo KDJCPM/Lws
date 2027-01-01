@@ -691,8 +691,24 @@ $(OUT)/host/test-dmabuf-yuv: tests/test_dmabuf_yuv.c \
 		-L$(BUILD)/host/lib -Wl,-rpath,$(abspath $(BUILD)/host/lib) \
 		-lwayland-client $(LIBS_COMMON) -o $@
 
-host: $(OUT)/host/lws/.stamp $(OUT)/host/test-window $(OUT)/host/test-protocols $(OUT)/host/test-dmabuf-feedback $(OUT)/host/test-dmabuf-sw $(OUT)/host/test-drm-syncobj $(OUT)/host/test-dmabuf-direct $(OUT)/host/test-dmabuf-yuv
-test-client: $(OUT)/host/test-window $(OUT)/host/test-protocols $(OUT)/host/test-dmabuf-feedback $(OUT)/host/test-dmabuf-sw $(OUT)/host/test-drm-syncobj $(OUT)/host/test-dmabuf-direct $(OUT)/host/test-dmabuf-yuv
+$(OUT)/host/test-zorder: tests/test_zorder.c \
+		$(GEN_CLIENT)/xdg-shell-client-protocol.h \
+		$(GEN_CLIENT)/xdg-shell-client-protocol.c \
+		$(GEN_CLIENT)/linux-dmabuf-v1-client-protocol.h \
+		$(GEN_CLIENT)/linux-dmabuf-v1-client-protocol.c \
+		| $(OUT) $(BUILD)/host/lib/libwayland-client.so
+	@mkdir -p $(dir $@)
+	$(HOST_CC) -O2 -g -D_GNU_SOURCE -Wall -Wextra -Wno-unused-parameter \
+		-I$(GEN) -I$(GEN_CLIENT) -Ithird_party/wayland \
+		-Ithird_party/libdrm/include/drm \
+		tests/test_zorder.c \
+		$(GEN_CLIENT)/xdg-shell-client-protocol.c \
+		$(GEN_CLIENT)/linux-dmabuf-v1-client-protocol.c \
+		-L$(BUILD)/host/lib -Wl,-rpath,$(abspath $(BUILD)/host/lib) \
+		-lwayland-client $(LIBS_COMMON) -o $@
+
+host: $(OUT)/host/lws/.stamp $(OUT)/host/test-window $(OUT)/host/test-protocols $(OUT)/host/test-dmabuf-feedback $(OUT)/host/test-dmabuf-sw $(OUT)/host/test-drm-syncobj $(OUT)/host/test-dmabuf-direct $(OUT)/host/test-dmabuf-yuv $(OUT)/host/test-zorder
+test-client: $(OUT)/host/test-window $(OUT)/host/test-protocols $(OUT)/host/test-dmabuf-feedback $(OUT)/host/test-dmabuf-sw $(OUT)/host/test-drm-syncobj $(OUT)/host/test-dmabuf-direct $(OUT)/host/test-dmabuf-yuv $(OUT)/host/test-zorder
 
 check: host
 	tests/run-tests.sh host $(OUT)/host/lws/bin/lws
